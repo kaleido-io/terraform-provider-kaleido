@@ -153,6 +153,9 @@ func (mp *mockPlatform) registerConnectorStreamMocks() {
 		mp.respond(res, nil, http.StatusNoContent)
 	})
 
+	reg("/metadata/standard-streams/{ss}", http.MethodGet, func(res http.ResponseWriter, req *http.Request) {
+		mp.respond(res, map[string]any{"name": mux.Vars(req)["ss"], "streamFactory": testFactory, "version": m.latest()}, http.StatusOK)
+	})
 	reg("/metadata/standard-streams/{ss}/deploy", http.MethodPost, func(res http.ResponseWriter, req *http.Request) {
 		var in ConnectorStandardStreamDeployAPIModel
 		mp.getBody(req, &in)
@@ -522,9 +525,10 @@ func TestConnectorStandardStreamFollowsOutOfBandFactoryUpgrade(t *testing.T) {
 	assert.Equal(t, 1, countCalls(mp, rebuildCall))
 }
 
-// A stream can only be built from its factory's current version: asking for another fails the
-// apply with the reason, after the rebuild records what it was actually built from.
-func TestConnectorStandardStreamVersionAheadOfFactory(t *testing.T) {
+// A stream can only be built from its factory's current version, or the latest template the factory
+// can be upgraded to: any other value is refused at plan time, naming what is available, and no
+// rebuild is sent.
+func TestConnectorStandardStreamVersionRefusedAtPlan(t *testing.T) {
 	mp, providerConfig := testSetup(t)
 	defer mp.server.Close()
 
@@ -534,6 +538,77 @@ func TestConnectorStandardStreamVersionAheadOfFactory(t *testing.T) {
 		Steps: []resource.TestStep{
 			{Config: providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", "")},
 			{
+				// Ahead of anything the connector stores
+				Config:      providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", `"2026.11.0"`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`(?s)Stream factory version not available.*deployed\s+at\s+"2026.10.0"`),
+			},
+			{
+				// Behind the deployed factory
+				PreConfig:   func() { mp.connectorStreams.templateVersions = []string{"2026.09.0", "2026.10.0", "2026.11.0"} },
+				Config:      providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", `"2026.09.0"`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`(?s)Stream factory version not available.*can\s+be\s+upgraded\s+to\s+"2026.11.0"`),
+			},
+		},
+	})
+	assert.Zero(t, countCalls(mp, rebuildCall))
+}
+
+// The check also applies when the stream is created: the factory comes from the standard stream
+// template, and nothing is deployed.
+func TestConnectorStandardStreamVersionRefusedOnCreate(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{Config: providerConfig + factoryConfig("")},
+			{
+				Config:      providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", `"2026.11.0"`),
+				ExpectError: regexp.MustCompile(`Stream factory version not available`),
+			},
+		},
+	})
+	assert.Zero(t, countCalls(mp, deployCall))
+}
+
+// Creating the factory and the stream together, with the stream following the factory, passes the
+// check even though the factory is not deployed yet.
+func TestConnectorStandardStreamCreatedWithFactory(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{
+				Config: providerConfig + streamFactoryVersionsDataSource +
+					factoryConfig("data.kaleido_platform_connector_template_versions.block_events.latest") +
+					stdStreamConfig(profileDefault, "", followFactory),
+				Check: resource.TestCheckResourceAttr(stdStreamAddr, "stream_factory_version", "2026.10.0"),
+			},
+		},
+	})
+}
+
+// The factory resource's plan is not visible to the stream, so the latest template is accepted at
+// plan time on the expectation the factory is upgraded to it. If it is not - here the factory is
+// held - the apply fails after the rebuild, with the reason.
+func TestConnectorStandardStreamLatestWithoutFactoryUpgrade(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{Config: providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", "")},
+			{
+				PreConfig:   func() { mp.connectorStreams.templateVersions = []string{"2026.10.0", "2026.11.0"} },
 				Config:      providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", `"2026.11.0"`),
 				ExpectError: regexp.MustCompile(`(?s)Stream not built from the requested factory version.*upgrade the factory first`),
 			},

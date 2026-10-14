@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/hashicorp/go-version"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -78,6 +79,14 @@ type connectorStandardStreamResource struct {
 	commonResource
 }
 
+var _ resource.ResourceWithModifyPlan = &connectorStandardStreamResource{}
+
+// connectorStandardStreamTemplateAPIModel is the part of a standard stream template this resource
+// needs: the stream factory its streams are built from.
+type connectorStandardStreamTemplateAPIModel struct {
+	StreamFactory string `json:"streamFactory,omitempty"`
+}
+
 func (r *connectorStandardStreamResource) Metadata(_ context.Context, _ resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = "kaleido_platform_connector_standard_stream"
 }
@@ -125,7 +134,8 @@ func (r *connectorStandardStreamResource) Schema(_ context.Context, _ resource.S
 				Description: "Version of the stream factory the stream was last built from. Set it to the factory's version " +
 					"(kaleido_platform_connector_stream_factory.<name>.version) to keep the stream built from the factory as it is deployed: " +
 					"when the factory is upgraded, the stream is rebuilt from it in place - its position in the event source is kept. " +
-					"A stream can only be built from the factory's current version, so any other value fails at apply. " +
+					"A stream can only be built from the factory's current version, or from the latest template version when the factory is upgraded to it in the same apply; " +
+					"any other value is refused at plan time. " +
 					"If omitted, the stream is left as built until something else about it changes. " +
 					"Null when the connector service does not record stream factory versions.",
 				// No UseStateForUnknown: when the stream is rebuilt for another reason, the rebuild records
@@ -184,6 +194,119 @@ func checkStreamFactoryVersionBuilt(requested types.String, api *ConnectorStanda
 		fmt.Sprintf("Stream %q was asked to be built from version %q of its stream factory, but was built from %q - the version the factory is deployed at. "+
 			"A stream is always built from its factory's current version: upgrade the factory first, or reference its version attribute so the two move together.",
 			api.Name, requested.ValueString(), api.StreamFactoryVersion))
+}
+
+// ModifyPlan refuses, at plan time, a stream_factory_version the stream could not be built from. A
+// stream is always built from its factory's version at the time of the rebuild, which after this
+// apply can only be the version the factory is deployed at now, or - if the factory is upgraded in the
+// same apply - the newest template the connector stores, the one version a factory upgrade can reach.
+// The factory resource's own planned version is not visible here, so a value equal to the latest
+// template is accepted on the expectation that the factory moves to it; if it does not, the apply
+// still fails after the rebuild with the same reason.
+func (r *connectorStandardStreamResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return // destroy
+	}
+	var plan ConnectorStandardStreamResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() || plan.StreamFactoryVersion.IsNull() || plan.StreamFactoryVersion.IsUnknown() {
+		return
+	}
+	if plan.Environment.IsUnknown() || plan.Service.IsUnknown() || plan.Name.IsUnknown() {
+		return // checked at apply, once known
+	}
+	var state ConnectorStandardStreamResourceModel
+	if !req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+		if resp.Diagnostics.HasError() || plan.StreamFactoryVersion.Equal(state.StreamFactoryVersion) {
+			return // nothing to rebuild for
+		}
+	}
+	factory, ok := r.lookupFactory(ctx, &plan, &state, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+	requested := plan.StreamFactoryVersion.ValueString()
+	if factory.Version == requested {
+		return
+	}
+	latest := ""
+	if factory.Name != "" {
+		var versions []ConnectorTemplateVersionAPIModel
+		p := fmt.Sprintf("/endpoint/%s/%s/rest/api/v1/metadata/connector-stream-factories/%s/versions",
+			plan.Environment.ValueString(), plan.Service.ValueString(), url.PathEscape(factory.Name))
+		ok, status := r.apiRequest(ctx, http.MethodGet, p, nil, &versions, &resp.Diagnostics, Allow404())
+		if !ok {
+			return
+		}
+		if status != http.StatusNotFound {
+			for _, v := range versions {
+				if v.Latest {
+					latest = v.Version
+				}
+			}
+		}
+	}
+	if latest == requested && factoryCanMoveTo(factory.Version, latest) {
+		return // the factory can be upgraded to it in this apply
+	}
+	deployed := factory.Version
+	if deployed == "" {
+		deployed = "no recorded version"
+	} else {
+		deployed = fmt.Sprintf("%q", deployed)
+	}
+	available := fmt.Sprintf("Its stream factory %q is deployed at %s", factory.Name, deployed)
+	if latest != "" && latest != factory.Version {
+		available += fmt.Sprintf(", and can be upgraded to %q", latest)
+	}
+	resp.Diagnostics.AddAttributeError(path.Root("stream_factory_version"), "Stream factory version not available",
+		fmt.Sprintf("Stream %q cannot be built from version %q of its stream factory. %s. "+
+			"A stream is always built from its factory's current version: reference the factory's version attribute "+
+			"(kaleido_platform_connector_stream_factory.<name>.version) so the two move together.",
+			plan.Name.ValueString(), requested, available))
+}
+
+// factoryCanMoveTo reports whether a factory deployed at `deployed` can be upgraded to `target`.
+// A factory with no recorded version predates versioning, so any version is forward from it.
+func factoryCanMoveTo(deployed, target string) bool {
+	if deployed == "" {
+		return true
+	}
+	d, err1 := version.NewVersion(deployed)
+	t, err2 := version.NewVersion(target)
+	if err1 != nil || err2 != nil {
+		return true // not semver: let the connector service decide
+	}
+	return d.LessThan(t)
+}
+
+// lookupFactory finds the stream factory the stream is (or will be) built from, and the version it
+// is deployed at. An existing stream names its factory by ID; a new one takes it from its standard
+// stream template. A factory that is not deployed yet - created in the same apply - has no version.
+func (r *connectorStandardStreamResource) lookupFactory(ctx context.Context, plan, state *ConnectorStandardStreamResourceModel, diagnostics *diag.Diagnostics) (*ConnectorStreamFactoryAPIModel, bool) {
+	nameOrID := state.StreamFactoryID.ValueString()
+	if nameOrID == "" {
+		var tmpl connectorStandardStreamTemplateAPIModel
+		if ok, _ := r.apiRequest(ctx, http.MethodGet, r.metadataPath(plan, ""), nil, &tmpl, diagnostics); !ok {
+			return nil, false
+		}
+		nameOrID = tmpl.StreamFactory
+	}
+	factory := &ConnectorStreamFactoryAPIModel{Name: nameOrID}
+	if nameOrID == "" {
+		return factory, true
+	}
+	p := fmt.Sprintf("/endpoint/%s/%s/rest/api/v1/stream-factories/%s",
+		plan.Environment.ValueString(), plan.Service.ValueString(), url.PathEscape(nameOrID))
+	ok, status := r.apiRequest(ctx, http.MethodGet, p, nil, factory, diagnostics, Allow404())
+	if !ok {
+		return nil, false
+	}
+	if status == http.StatusNotFound {
+		return &ConnectorStreamFactoryAPIModel{Name: nameOrID}, true
+	}
+	return factory, true
 }
 
 func (r *connectorStandardStreamResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
