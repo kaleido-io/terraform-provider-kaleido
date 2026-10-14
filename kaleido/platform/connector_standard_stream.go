@@ -21,6 +21,7 @@ import (
 	"net/url"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -35,6 +36,8 @@ type ConnectorStandardStreamResourceModel struct {
 	Name                  types.String `tfsdk:"name"`
 	Description           types.String `tfsdk:"description"`
 	ConfigProfileNameOrID types.String `tfsdk:"config_profile_name_or_id"`
+	StreamFactoryID       types.String `tfsdk:"stream_factory_id"`
+	StreamFactoryVersion  types.String `tfsdk:"stream_factory_version"`
 }
 
 type ConnectorStandardStreamDeployAPIModel struct {
@@ -44,10 +47,13 @@ type ConnectorStandardStreamDeployAPIModel struct {
 }
 
 // ConnectorStandardStreamAPIModel is the part of the engine's Stream this resource reads.
+// streamFactoryVersion is absent on a connector runtime that predates versioned stream factories,
+// and on a stream built before versions were recorded.
 type ConnectorStandardStreamAPIModel struct {
-	ID              string `json:"id,omitempty"`
-	Name            string `json:"name,omitempty"`
-	StreamFactoryID string `json:"streamFactoryId,omitempty"`
+	ID                   string `json:"id,omitempty"`
+	Name                 string `json:"name,omitempty"`
+	StreamFactoryID      string `json:"streamFactoryId,omitempty"`
+	StreamFactoryVersion string `json:"streamFactoryVersion,omitempty"`
 }
 
 // connectorFactoryStreamAPIModel is a stream as the stream factory's own API returns it, and - with
@@ -108,6 +114,23 @@ func (r *connectorStandardStreamResource) Schema(_ context.Context, _ resource.S
 				Description: "Name or ID of the config profile to bind to the stream (must be of the config type expected by the stream's factory). " +
 					"Changing it rebuilds the stream with the new profile's value; removing it leaves the stream's current config in place.",
 			},
+			"stream_factory_id": &schema.StringAttribute{
+				Computed:      true,
+				Description:   "ID of the stream factory the stream was built from.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"stream_factory_version": &schema.StringAttribute{
+				Optional: true,
+				Computed: true,
+				Description: "Version of the stream factory the stream was last built from. Set it to the factory's version " +
+					"(kaleido_platform_connector_stream_factory.<name>.version) to keep the stream built from the factory as it is deployed: " +
+					"when the factory is upgraded, the stream is rebuilt from it in place - its position in the event source is kept. " +
+					"A stream can only be built from the factory's current version, so any other value fails at apply. " +
+					"If omitted, the stream is left as built until something else about it changes. " +
+					"Null when the connector service does not record stream factory versions.",
+				// No UseStateForUnknown: when the stream is rebuilt for another reason, the rebuild records
+				// the factory's current version, which may be newer than the one in state.
+			},
 		},
 	}
 }
@@ -146,6 +169,21 @@ func (r *connectorStandardStreamResource) toData(api *ConnectorStandardStreamAPI
 	} else if data.ID.IsNull() || data.ID.IsUnknown() {
 		data.ID = types.StringValue(api.Name)
 	}
+	data.StreamFactoryID = optionalString(api.StreamFactoryID)
+	data.StreamFactoryVersion = optionalString(api.StreamFactoryVersion)
+}
+
+// checkStreamFactoryVersionBuilt fails the apply when the stream was not built from the factory
+// version the configuration asked for. Streams cannot be pinned to an older factory version, so
+// this means the factory is not at that version - usually because it has not been upgraded yet.
+func checkStreamFactoryVersionBuilt(requested types.String, api *ConnectorStandardStreamAPIModel, diagnostics *diag.Diagnostics) {
+	if requested.IsNull() || requested.IsUnknown() || requested.ValueString() == api.StreamFactoryVersion {
+		return
+	}
+	diagnostics.AddAttributeError(path.Root("stream_factory_version"), "Stream not built from the requested factory version",
+		fmt.Sprintf("Stream %q was asked to be built from version %q of its stream factory, but was built from %q - the version the factory is deployed at. "+
+			"A stream is always built from its factory's current version: upgrade the factory first, or reference its version attribute so the two move together.",
+			api.Name, requested.ValueString(), api.StreamFactoryVersion))
 }
 
 func (r *connectorStandardStreamResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -159,8 +197,10 @@ func (r *connectorStandardStreamResource) Create(ctx context.Context, req resour
 	if !ok {
 		return
 	}
+	requested := data.StreamFactoryVersion
 	r.toData(&api, &data)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	checkStreamFactoryVersionBuilt(requested, &api, &resp.Diagnostics)
 }
 
 func (r *connectorStandardStreamResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -182,8 +222,8 @@ func (r *connectorStandardStreamResource) Read(ctx context.Context, req resource
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
-// Update re-applies the stream in place through its stream factory, with any change to the
-// description or config profile applied. The stream keeps its ID and its position in the
+// Update rebuilds the stream in place from its stream factory as it is deployed now, with any change
+// to the description or config profile applied. The stream keeps its ID and its position in the
 // event source. /deploy cannot be used here: it only creates streams, and refuses one that exists.
 func (r *connectorStandardStreamResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var data, state ConnectorStandardStreamResourceModel
@@ -194,11 +234,15 @@ func (r *connectorStandardStreamResource) Update(ctx context.Context, req resour
 	}
 	data.ID = state.ID
 
-	var current ConnectorStandardStreamAPIModel
-	if ok, _ := r.apiRequest(ctx, http.MethodGet, r.instancePath(&data), nil, &current, &resp.Diagnostics); !ok {
-		return
+	factoryID := state.StreamFactoryID.ValueString()
+	if factoryID == "" {
+		// State written before this attribute existed: look the factory up on the stream.
+		var current ConnectorStandardStreamAPIModel
+		if ok, _ := r.apiRequest(ctx, http.MethodGet, r.instancePath(&data), nil, &current, &resp.Diagnostics); !ok {
+			return
+		}
+		factoryID = current.StreamFactoryID
 	}
-	factoryID := current.StreamFactoryID
 	if factoryID == "" {
 		resp.Diagnostics.AddError("Stream has no stream factory",
 			fmt.Sprintf("Stream %q was not built from a stream factory, so it cannot be rebuilt. Replace it instead (terraform apply -replace).", data.Name.ValueString()))
@@ -230,8 +274,10 @@ func (r *connectorStandardStreamResource) Update(ctx context.Context, req resour
 	if ok, _ := r.apiRequest(ctx, http.MethodPut, r.factoryStreamPath(&data, factoryID), &stream, &api, &resp.Diagnostics); !ok {
 		return
 	}
+	requested := data.StreamFactoryVersion
 	r.toData(&api, &data)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	checkStreamFactoryVersionBuilt(requested, &api, &resp.Diagnostics)
 }
 
 // applyConfigProfile sets the stream's handler config to the named config profile's value, as

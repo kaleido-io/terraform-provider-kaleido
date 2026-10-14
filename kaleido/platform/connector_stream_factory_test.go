@@ -17,10 +17,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"testing"
 
 	"github.com/aidarkhanov/nanoid"
 	"github.com/gorilla/mux"
+	"github.com/hashicorp/go-version"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
@@ -31,9 +33,10 @@ import (
 // ─── Mock connector service ──────────────────────────────────────────────────
 //
 // A connector service ("conn-svc") with one stream factory template, blockEvents, and one standard
-// stream template, newBlocks, built from it. It behaves as connector-manager does: /deploy leaves an
-// existing factory alone, standard stream /deploy only creates, and a PUT through the factory's own
-// API rebuilds a stream in place.
+// stream template, newBlocks, built from it. It behaves as connector-manager does with versioned
+// stream factories: /deploy leaves an existing factory alone, /upgrade only moves to the latest
+// template, a stream records the factory version it was built from, and only a PUT through the
+// factory's own API rebuilds it.
 
 const (
 	connSvc        = "conn-svc"
@@ -47,24 +50,36 @@ const (
 )
 
 type mockConnectorStream struct {
-	ID              string          `json:"id"`
-	Name            string          `json:"name"`
-	Description     *string         `json:"description,omitempty"`
-	Started         *bool           `json:"started,omitempty"`
-	Transform       json.RawMessage `json:"transform,omitempty"`
-	EventSource     map[string]any  `json:"eventSource,omitempty"`
-	EventProcessor  map[string]any  `json:"eventProcessor,omitempty"`
-	Parameters      json.RawMessage `json:"parameters,omitempty"`
-	StreamFactoryID string          `json:"streamFactoryId,omitempty"`
-	Checkpoint      map[string]any  `json:"checkpoint,omitempty"`
+	ID                   string          `json:"id"`
+	Name                 string          `json:"name"`
+	Description          *string         `json:"description,omitempty"`
+	Started              *bool           `json:"started,omitempty"`
+	Transform            json.RawMessage `json:"transform,omitempty"`
+	EventSource          map[string]any  `json:"eventSource,omitempty"`
+	EventProcessor       map[string]any  `json:"eventProcessor,omitempty"`
+	Parameters           json.RawMessage `json:"parameters,omitempty"`
+	StreamFactoryID      string          `json:"streamFactoryId,omitempty"`
+	StreamFactoryVersion string          `json:"streamFactoryVersion,omitempty"`
+	Checkpoint           map[string]any  `json:"checkpoint,omitempty"`
 }
 
 type mockConnectorStreams struct {
-	factories map[string]*ConnectorStreamFactoryAPIModel
-	streams   map[string]*mockConnectorStream
-	profiles  map[string]map[string]any
+	// Stored stream factory template versions, ascending; the last is latest. Empty simulates a
+	// connector runtime that predates versioned stream factories: no version is recorded, and the
+	// /versions route does not exist.
+	templateVersions []string
+	factories        map[string]*ConnectorStreamFactoryAPIModel
+	streams          map[string]*mockConnectorStream
+	profiles         map[string]map[string]any
 	// Bodies of every rebuild PUT, in order.
 	rebuilds []map[string]any
+}
+
+func (m *mockConnectorStreams) latest() string {
+	if len(m.templateVersions) == 0 {
+		return ""
+	}
+	return m.templateVersions[len(m.templateVersions)-1]
 }
 
 func (m *mockConnectorStreams) factory(nameOrID string) *ConnectorStreamFactoryAPIModel {
@@ -78,8 +93,9 @@ func (m *mockConnectorStreams) factory(nameOrID string) *ConnectorStreamFactoryA
 
 func (mp *mockPlatform) registerConnectorStreamMocks() {
 	m := &mockConnectorStreams{
-		factories: map[string]*ConnectorStreamFactoryAPIModel{},
-		streams:   map[string]*mockConnectorStream{},
+		templateVersions: []string{"2026.10.0"},
+		factories:        map[string]*ConnectorStreamFactoryAPIModel{},
+		streams:          map[string]*mockConnectorStream{},
 		profiles: map[string]map[string]any{
 			profileDefault: {"pollingInterval": "1s"},
 			profileFast:    {"pollingInterval": "100ms"},
@@ -95,9 +111,33 @@ func (mp *mockPlatform) registerConnectorStreamMocks() {
 			mp.respond(res, f, http.StatusOK) // no-op if it exists
 			return
 		}
-		f := &ConnectorStreamFactoryAPIModel{ID: "sf-" + nanoid.New(), Name: name}
+		f := &ConnectorStreamFactoryAPIModel{ID: "sf-" + nanoid.New(), Name: name, Version: m.latest()}
 		m.factories[name] = f
 		mp.respond(res, f, http.StatusOK)
+	})
+	reg("/metadata/connector-stream-factories/{sf}/upgrade", http.MethodPost, func(res http.ResponseWriter, req *http.Request) {
+		f := m.factory(mux.Vars(req)["sf"])
+		if f == nil {
+			mp.respond(res, errBody("KA190000", "stream factory not deployed"), http.StatusBadRequest)
+			return
+		}
+		if latest := m.latest(); latest != "" {
+			if f.Version == "" || version.Must(version.NewVersion(f.Version)).LessThan(version.Must(version.NewVersion(latest))) {
+				f.Version = latest
+			}
+		}
+		mp.respond(res, f, http.StatusOK)
+	})
+	reg("/metadata/connector-stream-factories/{sf}/versions", http.MethodGet, func(res http.ResponseWriter, req *http.Request) {
+		if len(m.templateVersions) == 0 {
+			mp.respond(res, nil, http.StatusNotFound)
+			return
+		}
+		out := []ConnectorTemplateVersionAPIModel{}
+		for i := len(m.templateVersions) - 1; i >= 0; i-- {
+			out = append(out, ConnectorTemplateVersionAPIModel{Version: m.templateVersions[i], Latest: i == len(m.templateVersions)-1, Supported: true})
+		}
+		mp.respond(res, out, http.StatusOK)
 	})
 	reg("/stream-factories/{sf}", http.MethodGet, func(res http.ResponseWriter, req *http.Request) {
 		if f := m.factory(mux.Vars(req)["sf"]); f != nil {
@@ -129,10 +169,11 @@ func (mp *mockPlatform) registerConnectorStreamMocks() {
 		started := true
 		s := &mockConnectorStream{
 			ID: "st-" + nanoid.New(), Name: in.Name, Started: &started,
-			EventSource:     map[string]any{"type": "handler", "handler": map[string]any{"name": "blocks", "provider": "evm", "config": map[string]any{}}},
-			EventProcessor:  map[string]any{"type": "handler", "handler": map[string]any{"name": "dispatch"}},
-			StreamFactoryID: f.ID,
-			Checkpoint:      map[string]any{"block": 1234},
+			EventSource:          map[string]any{"type": "handler", "handler": map[string]any{"name": "blocks", "provider": "evm", "config": map[string]any{}}},
+			EventProcessor:       map[string]any{"type": "handler", "handler": map[string]any{"name": "dispatch"}},
+			StreamFactoryID:      f.ID,
+			StreamFactoryVersion: f.Version,
+			Checkpoint:           map[string]any{"block": 1234},
 		}
 		if in.Description != "" {
 			s.Description = &in.Description
@@ -182,6 +223,7 @@ func (mp *mockPlatform) registerConnectorStreamMocks() {
 		// Rebuilt in place from the factory as it is now: same ID, same checkpoint.
 		s.Description, s.Started, s.Transform, s.EventSource, s.EventProcessor, s.Parameters =
 			in.Description, in.Started, in.Transform, in.EventSource, in.EventProcessor, in.Parameters
+		s.StreamFactoryVersion = f.Version
 		mp.respond(res, s, http.StatusOK)
 	})
 	reg("/config-profiles/{profile}", http.MethodGet, func(res http.ResponseWriter, req *http.Request) {
@@ -196,18 +238,39 @@ func (mp *mockPlatform) registerConnectorStreamMocks() {
 
 // ─── Configurations ──────────────────────────────────────────────────────────
 
-const factoryConfig = `
-resource "kaleido_platform_connector_stream_factory" "block_events" {
+const streamFactoryVersionsDataSource = `
+data "kaleido_platform_connector_template_versions" "block_events" {
   environment = "test-env"
   service     = "conn-svc"
+  type        = "stream_factory"
   name        = "blockEvents"
 }
 `
 
-func stdStreamConfig(profile, description string) string {
+// factoryConfig renders the stream factory; version is an HCL expression, or "" to omit it.
+func factoryConfig(versionExpr string) string {
+	v := ""
+	if versionExpr != "" {
+		v = "  version     = " + versionExpr + "\n"
+	}
+	return `
+resource "kaleido_platform_connector_stream_factory" "block_events" {
+  environment = "test-env"
+  service     = "conn-svc"
+  name        = "blockEvents"
+` + v + `}
+`
+}
+
+// stdStreamConfig renders the standard stream; factoryVersionExpr is an HCL expression, or "" to
+// omit stream_factory_version.
+func stdStreamConfig(profile, description, factoryVersionExpr string) string {
 	extra := ""
 	if description != "" {
 		extra += fmt.Sprintf("  description = %q\n", description)
+	}
+	if factoryVersionExpr != "" {
+		extra += "  stream_factory_version = " + factoryVersionExpr + "\n"
 	}
 	return fmt.Sprintf(`
 resource "kaleido_platform_connector_standard_stream" "new_blocks" {
@@ -220,6 +283,8 @@ resource "kaleido_platform_connector_standard_stream" "new_blocks" {
 `, profile, extra)
 }
 
+const followFactory = "kaleido_platform_connector_stream_factory.block_events.version"
+
 func countCalls(mp *mockPlatform, call string) int {
 	n := 0
 	for _, c := range mp.calls {
@@ -231,17 +296,165 @@ func countCalls(mp *mockPlatform, call string) int {
 }
 
 const (
+	upgradeCall = "POST " + connSvcPrefix + "/metadata/connector-stream-factories/{sf}/upgrade"
 	rebuildCall = "PUT " + connSvcPrefix + "/stream-factories/{sf}/api/streams/{stream}"
 	deployCall  = "POST " + connSvcPrefix + "/metadata/standard-streams/{ss}/deploy"
 )
 
-// ─── Standard stream ─────────────────────────────────────────────────────────
+// ─── Stream factory ──────────────────────────────────────────────────────────
 
-// Changing the config profile re-applies the stream in place with the new profile's value. Before,
-// the update went to /deploy, which refuses a stream that exists.
-func TestConnectorStandardStreamConfigProfileChange(t *testing.T) {
+// An omitted version deploys at latest and is then held: a newer template does not change the plan.
+// Setting version to the new latest upgrades in place, without replacing the factory.
+func TestConnectorStreamFactoryHeldThenUpgraded(t *testing.T) {
 	mp, providerConfig := testSetup(t)
 	defer mp.server.Close()
+	var factoryID string
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{
+				Config: providerConfig + factoryConfig(""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(factoryAddr, "version", "2026.10.0"),
+					func(s *terraform.State) error {
+						factoryID = s.RootModule().Resources[factoryAddr].Primary.ID
+						return nil
+					},
+				),
+			},
+			{
+				PreConfig:          func() { mp.connectorStreams.templateVersions = []string{"2026.10.0", "2026.11.0"} },
+				Config:             providerConfig + factoryConfig(""),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: false,
+			},
+			{
+				Config: providerConfig + factoryConfig(`"2026.11.0"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(factoryAddr, "version", "2026.11.0"),
+					func(s *terraform.State) error {
+						assert.Equal(t, factoryID, s.RootModule().Resources[factoryAddr].Primary.ID, "upgraded in place")
+						assert.Equal(t, 1, countCalls(mp, upgradeCall))
+						return nil
+					},
+				),
+			},
+		},
+	})
+}
+
+// /upgrade has no target version, so a version that is not the latest stored template is refused
+// at plan time, as is a lower one - and neither reaches the service.
+func TestConnectorStreamFactoryVersionRefusals(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{Config: providerConfig + factoryConfig(`"2026.10.0"`)},
+			{
+				PreConfig:   func() { mp.connectorStreams.templateVersions = []string{"2026.10.0", "2026.11.0", "2026.12.0"} },
+				Config:      providerConfig + factoryConfig(`"2026.11.0"`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`(?s)can only move to its latest version.*"2026.12.0"`),
+			},
+			{
+				Config:      providerConfig + factoryConfig(`"2026.09.0"`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Stream factory version cannot be lowered`),
+			},
+		},
+	})
+	assert.Zero(t, countCalls(mp, upgradeCall))
+}
+
+// Following the data source's latest: a newer template shows as an upgrade in the next plan.
+func TestConnectorStreamFactoryTracksLatest(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+	config := providerConfig + streamFactoryVersionsDataSource +
+		factoryConfig("data.kaleido_platform_connector_template_versions.block_events.latest")
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{Config: config, Check: resource.TestCheckResourceAttr(factoryAddr, "version", "2026.10.0")},
+			{
+				PreConfig:          func() { mp.connectorStreams.templateVersions = []string{"2026.10.0", "2026.11.0"} },
+				Config:             config,
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+			},
+			{Config: config, Check: resource.TestCheckResourceAttr(factoryAddr, "version", "2026.11.0")},
+		},
+	})
+}
+
+// /deploy leaves an existing factory as it is, so creating the resource over a factory that is
+// behind the requested version upgrades it.
+func TestConnectorStreamFactoryAdoptsAndUpgrades(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+	mp.connectorStreams.factories[testFactory] = &ConnectorStreamFactoryAPIModel{ID: "sf-existing", Name: testFactory}
+	mp.connectorStreams.templateVersions = []string{"2026.10.0", "2026.11.0"}
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{
+				Config: providerConfig + factoryConfig(`"2026.11.0"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(factoryAddr, "id", "sf-existing"),
+					resource.TestCheckResourceAttr(factoryAddr, "version", "2026.11.0"),
+				),
+			},
+		},
+	})
+}
+
+// A connector runtime that does not version stream factories: no version, no diff, and asking for
+// one is refused at plan time with the reason.
+func TestConnectorStreamFactoryUnversionedRuntime(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+	mp.connectorStreams.templateVersions = nil
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{
+				Config: providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", followFactory),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr(factoryAddr, "version"),
+					resource.TestCheckNoResourceAttr(stdStreamAddr, "stream_factory_version"),
+				),
+			},
+			{
+				Config:      providerConfig + factoryConfig(`"2026.10.0"`) + stdStreamConfig(profileDefault, "", followFactory),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`predates versioned stream factories`),
+			},
+		},
+	})
+}
+
+// ─── Standard stream ─────────────────────────────────────────────────────────
+
+// A stream that follows its factory's version is rebuilt in place, in the same apply that upgrades
+// the factory - same ID, same event source position - and the next plan is empty.
+func TestConnectorStandardStreamRebuiltWithFactory(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+	config := providerConfig + streamFactoryVersionsDataSource +
+		factoryConfig("data.kaleido_platform_connector_template_versions.block_events.latest") +
+		stdStreamConfig(profileDefault, "", followFactory)
 	var streamID string
 
 	resource.Test(t, resource.TestCase{
@@ -249,30 +462,147 @@ func TestConnectorStandardStreamConfigProfileChange(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProviders,
 		Steps: []resource.TestStep{
 			{
-				Config: providerConfig + factoryConfig + stdStreamConfig(profileDefault, ""),
-				Check: func(s *terraform.State) error {
-					streamID = s.RootModule().Resources[stdStreamAddr].Primary.ID
-					return nil
-				},
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(stdStreamAddr, "stream_factory_version", "2026.10.0"),
+					resource.TestCheckResourceAttrSet(stdStreamAddr, "stream_factory_id"),
+					func(s *terraform.State) error {
+						streamID = s.RootModule().Resources[stdStreamAddr].Primary.ID
+						return nil
+					},
+				),
 			},
 			{
-				Config: providerConfig + factoryConfig + stdStreamConfig(profileFast, ""),
-				Check: func(s *terraform.State) error {
-					assert.Equal(t, streamID, s.RootModule().Resources[stdStreamAddr].Primary.ID, "updated in place")
+				PreConfig: func() { mp.connectorStreams.templateVersions = []string{"2026.10.0", "2026.11.0"} },
+				Config:    config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(factoryAddr, "version", "2026.11.0"),
+					resource.TestCheckResourceAttr(stdStreamAddr, "stream_factory_version", "2026.11.0"),
+					func(s *terraform.State) error {
+						assert.Equal(t, streamID, s.RootModule().Resources[stdStreamAddr].Primary.ID, "rebuilt in place")
+						assert.Equal(t, 1, countCalls(mp, rebuildCall))
+						assert.Equal(t, 1, countCalls(mp, deployCall), "only the create went through /deploy")
+						st := mp.connectorStreams.streams[testStdStream]
+						assert.Equal(t, map[string]any{"block": 1234}, st.Checkpoint)
+						assert.Equal(t, map[string]any{"pollingInterval": "1s"}, st.EventSource["handler"].(map[string]any)["config"], "config kept")
+						return nil
+					},
+				),
+			},
+			{Config: config, PlanOnly: true},
+		},
+	})
+}
+
+// The factory upgraded outside Terraform: refresh picks up its new version, and a stream that
+// follows it is rebuilt.
+func TestConnectorStandardStreamFollowsOutOfBandFactoryUpgrade(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+	config := providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", followFactory)
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{Config: config},
+			{
+				PreConfig: func() {
+					mp.connectorStreams.templateVersions = []string{"2026.10.0", "2026.11.0"}
+					mp.connectorStreams.factories[testFactory].Version = "2026.11.0"
+				},
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(factoryAddr, "version", "2026.11.0"),
+					resource.TestCheckResourceAttr(stdStreamAddr, "stream_factory_version", "2026.11.0"),
+				),
+			},
+		},
+	})
+	assert.Equal(t, 1, countCalls(mp, rebuildCall))
+}
+
+// A stream can only be built from its factory's current version: asking for another fails the
+// apply with the reason, after the rebuild records what it was actually built from.
+func TestConnectorStandardStreamVersionAheadOfFactory(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{Config: providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", "")},
+			{
+				Config:      providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", `"2026.11.0"`),
+				ExpectError: regexp.MustCompile(`(?s)Stream not built from the requested factory version.*upgrade the factory first`),
+			},
+		},
+	})
+}
+
+// Omitted, stream_factory_version is held: a factory upgrade does not rebuild the stream. When the
+// stream is rebuilt for another reason - here a description change, which /deploy could not apply -
+// it picks up the factory's current version without an inconsistent-result error.
+func TestConnectorStandardStreamHeldUntilRebuilt(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{Config: providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", "")},
+			{
+				PreConfig: func() { mp.connectorStreams.templateVersions = []string{"2026.10.0", "2026.11.0"} },
+				Config:    providerConfig + factoryConfig(`"2026.11.0"`) + stdStreamConfig(profileDefault, "", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(factoryAddr, "version", "2026.11.0"),
+					resource.TestCheckResourceAttr(stdStreamAddr, "stream_factory_version", "2026.10.0"),
+				),
+			},
+			{
+				Config: providerConfig + factoryConfig(`"2026.11.0"`) + stdStreamConfig(profileDefault, "Blocks, rebuilt", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(stdStreamAddr, "description", "Blocks, rebuilt"),
+					resource.TestCheckResourceAttr(stdStreamAddr, "stream_factory_version", "2026.11.0"),
+					func(*terraform.State) error {
+						assert.Equal(t, "Blocks, rebuilt", *mp.connectorStreams.streams[testStdStream].Description)
+						return nil
+					},
+				),
+			},
+		},
+	})
+	assert.Equal(t, 1, countCalls(mp, rebuildCall))
+}
+
+// Changing the config profile rebuilds the stream with the new profile's value. Before, the update
+// went to /deploy, which refuses a stream that exists.
+func TestConnectorStandardStreamConfigProfileChange(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{Config: providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", followFactory)},
+			{
+				Config: providerConfig + factoryConfig("") + stdStreamConfig(profileFast, "", followFactory),
+				Check: func(*terraform.State) error {
 					st := mp.connectorStreams.streams[testStdStream]
 					assert.Equal(t, map[string]any{"pollingInterval": "100ms"}, st.EventSource["handler"].(map[string]any)["config"])
-					assert.Equal(t, map[string]any{"block": 1234}, st.Checkpoint)
 					return nil
 				},
 			},
-			{Config: providerConfig + factoryConfig + stdStreamConfig(profileFast, ""), PlanOnly: true},
 		},
 	})
 	assert.Equal(t, 1, countCalls(mp, deployCall))
 	assert.Equal(t, 1, countCalls(mp, rebuildCall))
 }
 
-// A description change is applied the same way, keeping the stream's config.
+// A description change is applied in place, keeping the stream's config.
 func TestConnectorStandardStreamDescriptionChange(t *testing.T) {
 	mp, providerConfig := testSetup(t)
 	defer mp.server.Close()
@@ -281,9 +611,9 @@ func TestConnectorStandardStreamDescriptionChange(t *testing.T) {
 		IsUnitTest:               true,
 		ProtoV6ProviderFactories: testAccProviders,
 		Steps: []resource.TestStep{
-			{Config: providerConfig + factoryConfig + stdStreamConfig(profileDefault, "")},
+			{Config: providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", "")},
 			{
-				Config: providerConfig + factoryConfig + stdStreamConfig(profileDefault, "Blocks, renamed"),
+				Config: providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "Blocks, renamed", ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(stdStreamAddr, "description", "Blocks, renamed"),
 					func(*terraform.State) error {
@@ -300,7 +630,7 @@ func TestConnectorStandardStreamDescriptionChange(t *testing.T) {
 	assert.Equal(t, 1, countCalls(mp, rebuildCall))
 }
 
-// A stream built through the factory's config mapping is re-applied from its parameters alone - the
+// A stream built through the factory's config mapping is rebuilt from its parameters alone - the
 // engine refuses config alongside them.
 func TestConnectorStandardStreamRebuildFromParameters(t *testing.T) {
 	mp, providerConfig := testSetup(t)
@@ -310,12 +640,16 @@ func TestConnectorStandardStreamRebuildFromParameters(t *testing.T) {
 		IsUnitTest:               true,
 		ProtoV6ProviderFactories: testAccProviders,
 		Steps: []resource.TestStep{
-			{Config: providerConfig + factoryConfig + stdStreamConfig(profileDefault, "")},
+			{Config: providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", "")},
 			{
 				PreConfig: func() {
-					mp.connectorStreams.streams[testStdStream].Parameters = json.RawMessage(`{"fromBlock":"latest"}`)
+					st := mp.connectorStreams.streams[testStdStream]
+					st.Parameters = json.RawMessage(`{"fromBlock":"latest"}`)
+					mp.connectorStreams.templateVersions = []string{"2026.10.0", "2026.11.0"}
+					mp.connectorStreams.factories[testFactory].Version = "2026.11.0"
 				},
-				Config: providerConfig + factoryConfig + stdStreamConfig(profileDefault, "With parameters"),
+				Config: providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", followFactory),
+				Check:  resource.TestCheckResourceAttr(stdStreamAddr, "stream_factory_version", "2026.11.0"),
 			},
 		},
 	})

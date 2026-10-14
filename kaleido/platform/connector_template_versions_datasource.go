@@ -28,9 +28,11 @@ import (
 // connectorTemplateTypePaths maps each type the data source accepts to its connector-manager
 // metadata route segment.
 var connectorTemplateTypePaths = map[string]string{
-	"connector_flow": "connector-flows",
-	"standard_api":   "standard-apis",
-	"config_type":    "config-types",
+	"connector_flow":  "connector-flows",
+	"standard_api":    "standard-apis",
+	"config_type":     "config-types",
+	"stream_factory":  "connector-stream-factories",
+	"standard_stream": "standard-streams",
 }
 
 type ConnectorTemplateVersionsDatasourceModel struct {
@@ -70,9 +72,10 @@ func (s *connectorTemplateVersionsDatasource) Metadata(_ context.Context, _ data
 
 func (s *connectorTemplateVersionsDatasource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "The template versions a connector service stores for one connector flow, standard API or config type, newest first. " +
+		Description: "The template versions a connector service stores for one connector flow, standard API, config type, stream factory or standard stream, newest first. " +
 			"Set a connector flow's `version` to `latest` to have it upgrade whenever the connector offers a newer template - the upgrade " +
-			"still appears in the plan, so it is always reviewable.",
+			"still appears in the plan, so it is always reviewable. A stream factory's `version` can be set to `latest` the same way - " +
+			"it is the only version a stream factory can move to.",
 		Attributes: map[string]schema.Attribute{
 			"environment": &schema.StringAttribute{
 				Required:    true,
@@ -84,12 +87,12 @@ func (s *connectorTemplateVersionsDatasource) Schema(_ context.Context, _ dataso
 			},
 			"type": &schema.StringAttribute{
 				Required:    true,
-				Description: "What the template is: connector_flow, standard_api or config_type.",
-				Validators:  []validator.String{stringvalidator.OneOf("connector_flow", "standard_api", "config_type")},
+				Description: "What the template is: connector_flow, standard_api, config_type, stream_factory or standard_stream.",
+				Validators:  []validator.String{stringvalidator.OneOf("connector_flow", "standard_api", "config_type", "stream_factory", "standard_stream")},
 			},
 			"name": &schema.StringAttribute{
 				Required:    true,
-				Description: "Template name - for a connector flow or standard API its name (e.g. submission), for a config type its full name (e.g. evm.gasPricing).",
+				Description: "Template name - for a connector flow, standard API, stream factory or standard stream its name (e.g. submission, blockEvents), for a config type its full name (e.g. evm.gasPricing).",
 			},
 			"latest": &schema.StringAttribute{
 				Computed:    true,
