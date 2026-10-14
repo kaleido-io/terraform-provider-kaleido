@@ -15,10 +15,12 @@ package platform
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 
-	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -41,9 +43,25 @@ type ConnectorStandardStreamDeployAPIModel struct {
 	ConfigProfileNameOrID string `json:"configProfileNameOrId,omitempty"`
 }
 
+// ConnectorStandardStreamAPIModel is the part of the engine's Stream this resource reads.
 type ConnectorStandardStreamAPIModel struct {
-	ID   string `json:"id,omitempty"`
-	Name string `json:"name,omitempty"`
+	ID              string `json:"id,omitempty"`
+	Name            string `json:"name,omitempty"`
+	StreamFactoryID string `json:"streamFactoryId,omitempty"`
+}
+
+// connectorFactoryStreamAPIModel is a stream as the stream factory's own API returns it, and - with
+// the read-only fields left empty - the StreamFactoryStreamCreationInput that rebuilds it. Every
+// field is passed through as raw JSON, so a rebuild sends back exactly what the engine holds and
+// this provider never has to model the event source or processor.
+type connectorFactoryStreamAPIModel struct {
+	Name           string          `json:"name"`
+	Description    *string         `json:"description,omitempty"`
+	Started        *bool           `json:"started,omitempty"`
+	Transform      json.RawMessage `json:"transform,omitempty"`
+	EventSource    json.RawMessage `json:"eventSource,omitempty"`
+	EventProcessor json.RawMessage `json:"eventProcessor,omitempty"`
+	Parameters     json.RawMessage `json:"parameters,omitempty"`
 }
 
 func ConnectorStandardStreamResourceFactory() resource.Resource {
@@ -86,8 +104,9 @@ func (r *connectorStandardStreamResource) Schema(_ context.Context, _ resource.S
 				Description: "Optional description override.",
 			},
 			"config_profile_name_or_id": &schema.StringAttribute{
-				Optional:    true,
-				Description: "Name or ID of the config profile to bind to the stream (must be of the config type expected by the stream's factory).",
+				Optional: true,
+				Description: "Name or ID of the config profile to bind to the stream (must be of the config type expected by the stream's factory). " +
+					"Changing it rebuilds the stream with the new profile's value; removing it leaves the stream's current config in place.",
 			},
 		},
 	}
@@ -114,6 +133,21 @@ func (r *connectorStandardStreamResource) deployBody(data *ConnectorStandardStre
 	return body
 }
 
+// factoryStreamPath is the stream factory's own route for one of its streams. Only a PUT here
+// rebuilds a stream from its factory and records the factory version it was built from.
+func (r *connectorStandardStreamResource) factoryStreamPath(data *ConnectorStandardStreamResourceModel, factoryID string) string {
+	return fmt.Sprintf("/endpoint/%s/%s/rest/api/v1/stream-factories/%s/api/streams/%s",
+		data.Environment.ValueString(), data.Service.ValueString(), url.PathEscape(factoryID), url.PathEscape(data.Name.ValueString()))
+}
+
+func (r *connectorStandardStreamResource) toData(api *ConnectorStandardStreamAPIModel, data *ConnectorStandardStreamResourceModel) {
+	if api.ID != "" {
+		data.ID = types.StringValue(api.ID)
+	} else if data.ID.IsNull() || data.ID.IsUnknown() {
+		data.ID = types.StringValue(api.Name)
+	}
+}
+
 func (r *connectorStandardStreamResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var data ConnectorStandardStreamResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
@@ -125,11 +159,7 @@ func (r *connectorStandardStreamResource) Create(ctx context.Context, req resour
 	if !ok {
 		return
 	}
-	if api.ID != "" {
-		data.ID = types.StringValue(api.ID)
-	} else {
-		data.ID = types.StringValue(api.Name)
-	}
+	r.toData(&api, &data)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
@@ -148,29 +178,110 @@ func (r *connectorStandardStreamResource) Read(ctx context.Context, req resource
 		resp.State.RemoveResource(ctx)
 		return
 	}
-	if api.ID != "" {
-		data.ID = types.StringValue(api.ID)
-	}
+	r.toData(&api, &data)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
+// Update re-applies the stream in place through its stream factory, with any change to the
+// description or config profile applied. The stream keeps its ID and its position in the
+// event source. /deploy cannot be used here: it only creates streams, and refuses one that exists.
 func (r *connectorStandardStreamResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var data ConnectorStandardStreamResourceModel
+	var data, state ConnectorStandardStreamResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("id"), &data.ID)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// /deploy is idempotent; re-deploy with updated binding/description.
-	var api ConnectorStandardStreamAPIModel
-	ok, _ := r.apiRequest(ctx, http.MethodPost, r.metadataPath(&data, "/deploy"), r.deployBody(&data), &api, &resp.Diagnostics)
-	if !ok {
+	data.ID = state.ID
+
+	var current ConnectorStandardStreamAPIModel
+	if ok, _ := r.apiRequest(ctx, http.MethodGet, r.instancePath(&data), nil, &current, &resp.Diagnostics); !ok {
 		return
 	}
-	if api.ID != "" {
-		data.ID = types.StringValue(api.ID)
+	factoryID := current.StreamFactoryID
+	if factoryID == "" {
+		resp.Diagnostics.AddError("Stream has no stream factory",
+			fmt.Sprintf("Stream %q was not built from a stream factory, so it cannot be rebuilt. Replace it instead (terraform apply -replace).", data.Name.ValueString()))
+		return
 	}
+
+	var stream connectorFactoryStreamAPIModel
+	if ok, _ := r.apiRequest(ctx, http.MethodGet, r.factoryStreamPath(&data, factoryID), nil, &stream, &resp.Diagnostics); !ok {
+		return
+	}
+	if !data.Description.IsNull() && !data.Description.IsUnknown() {
+		d := data.Description.ValueString()
+		stream.Description = &d
+	}
+	if !data.ConfigProfileNameOrID.IsNull() && !data.ConfigProfileNameOrID.Equal(state.ConfigProfileNameOrID) {
+		if !r.applyConfigProfile(ctx, &data, &stream, &resp.Diagnostics) {
+			return
+		}
+	} else if len(stream.Parameters) > 0 && string(stream.Parameters) != "null" {
+		// A stream built through the factory's config mapping is rebuilt from its parameters; the
+		// engine refuses config alongside them.
+		stream.EventSource = withoutHandlerConfig(stream.EventSource, &resp.Diagnostics)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+
+	var api ConnectorStandardStreamAPIModel
+	if ok, _ := r.apiRequest(ctx, http.MethodPut, r.factoryStreamPath(&data, factoryID), &stream, &api, &resp.Diagnostics); !ok {
+		return
+	}
+	r.toData(&api, &data)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+// applyConfigProfile sets the stream's handler config to the named config profile's value, as
+// /deploy does for a new stream, and drops any factory parameters the config replaces.
+func (r *connectorStandardStreamResource) applyConfigProfile(ctx context.Context, data *ConnectorStandardStreamResourceModel, stream *connectorFactoryStreamAPIModel, diagnostics *diag.Diagnostics) bool {
+	var profile ConnectorConfigProfileAPIModel
+	p := fmt.Sprintf("/endpoint/%s/%s/rest/api/v1/config-profiles/%s",
+		data.Environment.ValueString(), data.Service.ValueString(), url.PathEscape(data.ConfigProfileNameOrID.ValueString()))
+	if ok, _ := r.apiRequest(ctx, http.MethodGet, p, nil, &profile, diagnostics); !ok {
+		return false
+	}
+	var es map[string]any
+	if len(stream.EventSource) > 0 {
+		if err := json.Unmarshal(stream.EventSource, &es); err != nil {
+			diagnostics.AddError("Unexpected stream event source", err.Error())
+			return false
+		}
+	}
+	if es == nil {
+		es = map[string]any{}
+	}
+	es["type"] = "handler"
+	handler, _ := es["handler"].(map[string]any)
+	if handler == nil {
+		handler = map[string]any{}
+	}
+	handler["config"] = profile.Value
+	es["handler"] = handler
+	b, err := json.Marshal(es)
+	if err != nil {
+		diagnostics.AddError("Unexpected stream event source", err.Error())
+		return false
+	}
+	stream.EventSource = b
+	stream.Parameters = nil
+	return true
+}
+
+// withoutHandlerConfig returns the event source with its handler config removed.
+func withoutHandlerConfig(raw json.RawMessage, diagnostics *diag.Diagnostics) json.RawMessage {
+	var es map[string]any
+	if err := json.Unmarshal(raw, &es); err != nil {
+		diagnostics.AddError("Unexpected stream event source", err.Error())
+		return raw
+	}
+	if handler, ok := es["handler"].(map[string]any); ok {
+		delete(handler, "config")
+	}
+	b, _ := json.Marshal(es)
+	return b
 }
 
 func (r *connectorStandardStreamResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
