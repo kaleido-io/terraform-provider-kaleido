@@ -13,29 +13,28 @@ A permission set: permissions (actions and a resource selector) that grants give
 ## Example Usage
 
 ```terraform
-# Read, resolve and sign with the keys labelled team=treasury in one keystore of a Key Manager,
-# and read that keystore. The keystore is a param: each grant of the set names its own.
+# Read, resolve and sign with the keys in one keystore of a Key Manager, and read that keystore.
+# The keystore is a param: each grant of the set names its own.
 resource "kaleido_platform_permission_set" "key_signers" {
   name        = "treasury-key-signers"
-  description = "Read, resolve and sign with the treasury keys in a keystore"
+  description = "Read, resolve and sign with the keys in a keystore"
   permissions_json = jsonencode([
     {
+      type    = "keymanager.key"
       actions = ["read", "resolve", "sign"]
-      resourceSelector = [
-        { field = "resource.type", op = "eq", values = ["keymanager.key"] },
+      conditions = [
         { field = "resource.within.keystore.name", op = "eq", param = "keystore" },
-        { field = "resource.labels.team", op = "eq", values = ["treasury"] },
       ]
     },
     {
+      type    = "keymanager.keystore"
       actions = ["read"]
-      resourceSelector = [
-        { field = "resource.type", op = "eq", values = ["keymanager.keystore"] },
+      conditions = [
         { field = "resource.name", op = "eq", param = "keystore" },
       ]
     },
   ])
-  params_json = jsonencode([{ name = "keystore", description = "The keystore" }])
+  params_json = jsonencode([{ name = "keystore", description = "The keystore", type = "string" }])
 }
 ```
 
@@ -45,7 +44,7 @@ resource "kaleido_platform_permission_set" "key_signers" {
 ### Required
 
 - `name` (String) Name of the permission set, unique in the account
-- `permissions_json` (String) The permissions (use jsonencode): a list of {actions, resourceSelector}, each condition of a selector {field, op, values} or {field, op, param}
+- `permissions_json` (String) The permissions (use jsonencode): a list of {type, actions, conditions}: type is one type, or * for every type; actions are the type's actions, or *; every condition must hold, each {field, op, values} or {field, op, param}, with op eq, in or matches
 
 ### Optional
 

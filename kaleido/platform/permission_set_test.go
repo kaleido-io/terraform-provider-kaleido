@@ -31,9 +31,9 @@ resource "kaleido_platform_permission_set" "desk" {
 	name        = "desk-trader"
 	description = "Trade on one desk"
 	permissions_json = jsonencode([{
+		type    = "subledger.accounting.account"
 		actions = ["read", "write"]
-		resourceSelector = [
-			{ field = "resource.type", op = "eq", values = ["subledger.accounting.account"] },
+		conditions = [
 			{ field = "resource.within.book.labels.desk", op = "eq", param = "desk" },
 		]
 	}])
@@ -47,9 +47,9 @@ var permissionSetStep2 = `
 resource "kaleido_platform_permission_set" "desk" {
 	name = "desk-trader"
 	permissions_json = jsonencode([{
+		type    = "subledger.accounting.account"
 		actions = ["read", "write", "configure"]
-		resourceSelector = [
-			{ field = "resource.type", op = "eq", values = ["subledger.accounting.account"] },
+		conditions = [
 			{ field = "resource.within.book.labels.desk", op = "eq", param = "desk" },
 		]
 	}])
@@ -95,9 +95,9 @@ func TestPermissionSet1(t *testing.T) {
 						assert.Equal(t, "", *set.Description)
 						assert.Empty(t, set.Labels)
 						testJSONEqual(t, json.RawMessage(set.Permissions), `[{
+							"type": "subledger.accounting.account",
 							"actions": ["read", "write", "configure"],
-							"resourceSelector": [
-								{"field": "resource.type", "op": "eq", "values": ["subledger.accounting.account"]},
+							"conditions": [
 								{"field": "resource.within.book.labels.desk", "op": "eq", "param": "desk"}
 							]
 						}]`)
@@ -117,8 +117,8 @@ func mockBuiltinPermissionSets() map[string]*PermissionSetAPIModel {
 			ID:          "ps:fullaccess0",
 			Name:        &name,
 			Builtin:     &builtin,
-			Permissions: json.RawMessage(`[{"actions":["*"],"resourceSelector":[{"field":"resource.within.service.id","op":"eq","param":"service"}]}]`),
-			Params:      json.RawMessage(`[{"name":"service"}]`),
+			Permissions: json.RawMessage(`[{"type":"*","actions":["*"],"conditions":[{"field":"resource.within.service.id","op":"eq","param":"service"}]}]`),
+			Params:      json.RawMessage(`[{"name":"service","type":"service-id"}]`),
 		},
 	}
 }

@@ -43,10 +43,10 @@ resource "kaleido_platform_grant" "auditor_keys" {
   application_id = kaleido_platform_application.auditor.id
   permission_set_json = jsonencode({
     permissions = [{
+      type    = "keymanager.key"
       actions = ["read"]
-      resourceSelector = [
-        { field = "resource.type", op = "eq", values = ["keymanager.key"] },
-        { field = "resource.within.service.name", op = "eq", values = ["km1"] },
+      conditions = [
+        { field = "resource.within.service.id", op = "eq", values = [kaleido_platform_service.km1.id] },
       ]
     }]
   })

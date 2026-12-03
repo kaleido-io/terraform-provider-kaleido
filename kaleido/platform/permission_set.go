@@ -86,7 +86,7 @@ func (r *permissionSetResource) Schema(_ context.Context, _ resource.SchemaReque
 			"permissions_json": &schema.StringAttribute{
 				CustomType:  jsonStringType{},
 				Required:    true,
-				Description: "The permissions (use jsonencode): a list of {actions, resourceSelector}, each condition of a selector {field, op, values} or {field, op, param}",
+				Description: "The permissions (use jsonencode): a list of {type, actions, conditions}: type is one type, or * for every type; actions are the type's actions, or *; every condition must hold, each {field, op, values} or {field, op, param}, with op eq, in or matches",
 			},
 			"params_json": &schema.StringAttribute{
 				CustomType:  jsonStringType{},
