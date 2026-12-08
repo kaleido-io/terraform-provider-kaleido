@@ -36,6 +36,7 @@ import (
 type GrantResourceModel struct {
 	ID                       types.String    `tfsdk:"id"`
 	Name                     types.String    `tfsdk:"name"`
+	Description              types.String    `tfsdk:"description"`
 	GroupID                  types.String    `tfsdk:"group_id"`
 	ApplicationID            types.String    `tfsdk:"application_id"`
 	PermissionSetID          types.String    `tfsdk:"permission_set_id"`
@@ -51,6 +52,7 @@ type GrantAPIModel struct {
 	Created              *time.Time        `json:"created,omitempty"`
 	Updated              *time.Time        `json:"updated,omitempty"`
 	Name                 *string           `json:"name,omitempty"`
+	Description          *string           `json:"description,omitempty"`
 	GroupID              string            `json:"groupId,omitempty"`
 	ApplicationID        string            `json:"applicationId,omitempty"`
 	PermissionSetID      string            `json:"permissionSetId,omitempty"`
@@ -63,9 +65,10 @@ type GrantAPIModel struct {
 
 // GrantPatchAPIModel is what can change on a grant: its subject and its set can't.
 type GrantPatchAPIModel struct {
-	Name   *string           `json:"name,omitempty"`
-	Params json.RawMessage   `json:"params,omitempty"`
-	Labels map[string]string `json:"labels"` // always sent: an empty map clears them, as PATCH merges
+	Name        *string           `json:"name,omitempty"`
+	Description *string           `json:"description,omitempty"` // always sent: empty clears it, as PATCH merges
+	Params      json.RawMessage   `json:"params,omitempty"`
+	Labels      map[string]string `json:"labels"` // always sent: an empty map clears them, as PATCH merges
 }
 
 func GrantResourceFactory() resource.Resource {
@@ -91,6 +94,10 @@ func (r *grantResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"name": &schema.StringAttribute{
 				Required:    true,
 				Description: "Name of the grant, unique in the account",
+			},
+			"description": &schema.StringAttribute{
+				Optional:    true,
+				Description: "What the grant is for, shown with it in the console",
 			},
 			"group_id": &schema.StringAttribute{
 				Optional:      true,
@@ -151,6 +158,8 @@ func (r *grantResource) ConfigValidators(_ context.Context) []resource.ConfigVal
 func (data *GrantResourceModel) toAPI(ctx context.Context, api *GrantAPIModel, diagnostics *diag.Diagnostics) {
 	name := data.Name.ValueString()
 	api.Name = &name
+	description := data.Description.ValueString()
+	api.Description = &description
 	api.GroupID = data.GroupID.ValueString()
 	api.ApplicationID = data.ApplicationID.ValueString()
 	if !data.PermissionSetJSON.IsNull() {
@@ -168,10 +177,12 @@ func (data *GrantResourceModel) toPatchAPI(ctx context.Context, diagnostics *dia
 	if params == nil {
 		params = json.RawMessage(`{}`)
 	}
+	description := data.Description.ValueString()
 	return &GrantPatchAPIModel{
-		Name:   &name,
-		Params: params,
-		Labels: labelsToAPI(ctx, data.Labels, diagnostics),
+		Name:        &name,
+		Description: &description,
+		Params:      params,
+		Labels:      labelsToAPI(ctx, data.Labels, diagnostics),
 	}
 }
 
@@ -185,6 +196,11 @@ func (api *GrantAPIModel) toData(ctx context.Context, data *GrantResourceModel, 
 	if refresh {
 		if api.Name != nil {
 			data.Name = types.StringValue(*api.Name)
+		}
+		if api.Description != nil && *api.Description != "" {
+			data.Description = types.StringValue(*api.Description)
+		} else {
+			data.Description = types.StringNull()
 		}
 		if api.GroupID != "" {
 			data.GroupID = types.StringValue(api.GroupID)

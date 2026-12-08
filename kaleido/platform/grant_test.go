@@ -32,6 +32,7 @@ import (
 var grantStep1 = permissionSetStep1 + `
 resource "kaleido_platform_grant" "fx" {
 	name              = "fx-desk"
+	description       = "FX desk traders"
 	group_id          = "g:fx"
 	permission_set_id = kaleido_platform_permission_set.desk.id
 	params_json       = jsonencode({ desk = "fx" })
@@ -56,7 +57,7 @@ resource "kaleido_platform_grant" "full" {
 }
 `
 
-// Step 2 gives the fx grant a list for its param, and drops its labels.
+// Step 2 gives the fx grant a list for its param, and drops its description and labels.
 var grantStep2 = permissionSetStep1 + `
 resource "kaleido_platform_grant" "fx" {
 	name              = "fx-desk"
@@ -104,6 +105,12 @@ func TestGrant1(t *testing.T) {
 					resource.TestCheckResourceAttrPair(fx, "permission_set_id", "kaleido_platform_permission_set.desk", "id"),
 					resource.TestCheckResourceAttrSet(fx, "effective_permissions_json"),
 					resource.TestCheckResourceAttr(fx, "warnings.#", "0"),
+					resource.TestCheckResourceAttr(fx, "description", "FX desk traders"),
+					func(s *terraform.State) error {
+						id := s.RootModule().Resources[fx].Primary.Attributes["id"]
+						assert.Equal(t, "FX desk traders", *mp.grants[id].Description)
+						return nil
+					},
 					resource.TestMatchResourceAttr(inline, "permission_set_id", regexp.MustCompile(`^ps:`)),
 					resource.TestCheckResourceAttr(inline, "warnings.#", "1"),
 					resource.TestCheckResourceAttr(fullSet, "id", "ps:fullaccess0"),
@@ -115,11 +122,13 @@ func TestGrant1(t *testing.T) {
 				Config: providerConfig + grantStep2,
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckNoResourceAttr(fx, "labels.owner"),
+					resource.TestCheckNoResourceAttr(fx, "description"),
 					func(s *terraform.State) error {
 						id := s.RootModule().Resources[fx].Primary.Attributes["id"]
 						g := mp.grants[id]
 						testJSONEqual(t, json.RawMessage(g.Params), `{"desk": ["fx", "rates"]}`)
 						assert.Empty(t, g.Labels)
+						assert.Empty(t, *g.Description)
 						return nil
 					},
 				),
@@ -195,7 +204,7 @@ func (mp *mockPlatform) getGrant(res http.ResponseWriter, req *http.Request) {
 	mp.respond(res, g, 200)
 }
 
-// patchGrant merges what it's sent: a grant's name, params and labels can change.
+// patchGrant merges what it's sent: a grant's name, description, params and labels can change.
 func (mp *mockPlatform) patchGrant(res http.ResponseWriter, req *http.Request) {
 	g := mp.findGrant(mux.Vars(req)["grant"])
 	if g == nil {
@@ -206,6 +215,9 @@ func (mp *mockPlatform) patchGrant(res http.ResponseWriter, req *http.Request) {
 	mp.getBody(req, &patch)
 	if patch.Name != nil {
 		g.Name = patch.Name
+	}
+	if patch.Description != nil {
+		g.Description = patch.Description
 	}
 	if patch.Params != nil {
 		g.Params = mockNormalizeJSON(patch.Params, `{}`)

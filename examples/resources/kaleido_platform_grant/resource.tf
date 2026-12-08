@@ -5,6 +5,7 @@ resource "kaleido_platform_group" "treasury" {
 # The treasury group signs with the treasury keys in the payments keystore.
 resource "kaleido_platform_grant" "treasury_signers" {
   name              = "treasury-signers-payments"
+  description       = "Treasury signs payments with the treasury keys"
   group_id          = kaleido_platform_group.treasury.id
   permission_set_id = kaleido_platform_permission_set.key_signers.id
   params_json       = jsonencode({ keystore = "payments" })

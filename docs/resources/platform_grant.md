@@ -20,6 +20,7 @@ resource "kaleido_platform_group" "treasury" {
 # The treasury group signs with the treasury keys in the payments keystore.
 resource "kaleido_platform_grant" "treasury_signers" {
   name              = "treasury-signers-payments"
+  description       = "Treasury signs payments with the treasury keys"
   group_id          = kaleido_platform_group.treasury.id
   permission_set_id = kaleido_platform_permission_set.key_signers.id
   params_json       = jsonencode({ keystore = "payments" })
@@ -63,6 +64,7 @@ resource "kaleido_platform_grant" "auditor_keys" {
 ### Optional
 
 - `application_id` (String) Application the grant is for. Specify either group_id or application_id
+- `description` (String) What the grant is for, shown with it in the console
 - `group_id` (String) User group the grant is for. Specify either group_id or application_id
 - `labels` (Map of String) Labels on the grant
 - `params_json` (String) A value for each param the set declares (use jsonencode): a string fills an eq condition, a list of strings an in condition
