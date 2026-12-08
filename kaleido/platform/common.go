@@ -388,6 +388,7 @@ func Resources() []func() resource.Resource {
 		ARSNamespaceResourceFactory,
 		ARSFileTagResourceFactory,
 		ARSFileRepositoryResourceFactory,
+		BusinessHubPackResourceFactory,
 		KMSFolderResourceFactory,
 		KMSKeyResourceFactory,
 		CMSBuildResourceFactory,

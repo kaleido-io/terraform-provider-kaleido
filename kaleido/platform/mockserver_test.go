@@ -81,6 +81,7 @@ type mockPlatform struct {
 	pmsIdentityLists            map[string]*PMSIdentityListAPIModel
 	pmsIdentityListVersions     map[string]map[string]*PMSIdentityListVersionAPIModel
 	pmsPolicies                 map[string]*PMSPolicyAPIModel
+	businessHubPacks            map[string]*BusinessHubPackAPIModel
 	pmsPolicyVersions           map[string]map[string]*PMSPolicyVersionAPIModel
 	pmsPolicyMatchers           map[string]*PMSPolicyMatcherAPIModel
 	pmsEvidenceSourceBindings   map[string]*PMSEvidenceSourceBindingAPIModel
@@ -99,6 +100,11 @@ type mockPlatform struct {
 	fireflySubscriptions        map[string]*FireFlySubscriptionAPIModel
 	connectorFlowConfigBindings map[string]*ConnectorFlowConfigBindingAPIModel
 	cantonParties               map[string]*CantonPartyAPIModel
+
+	// the packs the mock Business Hub lists as available, name to version, and how many
+	// more times it is asked before it lists them
+	businessHubAvailablePacks          map[string]string
+	businessHubConfigCallsBeforeListed int
 }
 
 func startMockPlatformServer(t *testing.T) *mockPlatform {
@@ -145,6 +151,7 @@ func startMockPlatformServer(t *testing.T) *mockPlatform {
 		pmsIdentityLists:           make(map[string]*PMSIdentityListAPIModel),
 		pmsIdentityListVersions:    make(map[string]map[string]*PMSIdentityListVersionAPIModel),
 		pmsPolicies:                make(map[string]*PMSPolicyAPIModel),
+		businessHubPacks:           make(map[string]*BusinessHubPackAPIModel),
 		pmsPolicyVersions:          make(map[string]map[string]*PMSPolicyVersionAPIModel),
 		pmsPolicyMatchers:          make(map[string]*PMSPolicyMatcherAPIModel),
 		pmsEvidenceSourceBindings:  make(map[string]*PMSEvidenceSourceBindingAPIModel),
@@ -322,6 +329,13 @@ func startMockPlatformServer(t *testing.T) *mockPlatform {
 	mp.register("/endpoint/{env}/{service}/rest/api/v2/identity-lists/{identityList}/versions", http.MethodGet, mp.getPMSIdentityListVersions)
 
 	// See pms_policy.go
+	// business hub packs
+	mp.register("/endpoint/{env}/{service}/rest/api/v1/config", http.MethodGet, mp.getBusinessHubConfig)
+	mp.register("/endpoint/{env}/{service}/rest/api/v1/packs", http.MethodPost, mp.postBusinessHubPack)
+	mp.register("/endpoint/{env}/{service}/rest/api/v1/packs/{pack}", http.MethodGet, mp.getBusinessHubPack)
+	mp.register("/endpoint/{env}/{service}/rest/api/v1/packs/{pack}", http.MethodPut, mp.putBusinessHubPack)
+	mp.register("/endpoint/{env}/{service}/rest/api/v1/packs/{pack}", http.MethodDelete, mp.deleteBusinessHubPack)
+
 	mp.register("/endpoint/{env}/{service}/rest/api/v2/policies/{policy}", http.MethodPut, mp.putPMSPolicy)
 	mp.register("/endpoint/{env}/{service}/rest/api/v2/policies/{policy}", http.MethodGet, mp.getPMSPolicy)
 	mp.register("/endpoint/{env}/{service}/rest/api/v2/policies/{policy}", http.MethodPatch, mp.patchPMSPolicy)
