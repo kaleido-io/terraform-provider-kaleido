@@ -23,7 +23,7 @@ Deploys a standard stream from a connector service's embedded definitions, optio
 
 ### Optional
 
-- `config_profile_name_or_id` (String) Name or ID of the config profile to bind to the stream (must be of the config type expected by the stream's factory). Changing it rebuilds the stream with the new profile's value; removing it leaves the stream's current config in place.
+- `config_profile_name_or_id` (String) Name or ID of the config profile to bind to the stream (must be of the config type expected by the stream's factory). Changing it rebuilds the stream with the new profile's value; removing it rebuilds the stream with its standard stream template's config, as if it had been deployed without one. The profile's value is copied into the stream when it is rebuilt: a later change to the profile itself reaches the stream only when something else rebuilds it.
 - `description` (String) Optional description override.
 - `stream_factory_version` (String) Version of the stream factory the stream was last built from. Set it to the factory's version (kaleido_platform_connector_stream_factory.<name>.version) to keep the stream built from the factory as it is deployed: when the factory is upgraded, the stream is rebuilt from it in place - its position in the event source is kept. A stream can only be built from the factory's current version, or from the latest template version when the factory is upgraded to it in the same apply; any other value is refused at plan time. If omitted, the stream is left as built until something else about it changes. Null when the connector service does not record stream factory versions.
 

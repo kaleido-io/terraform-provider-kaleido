@@ -121,7 +121,8 @@ func (r *connectorStandardStreamResource) Schema(_ context.Context, _ resource.S
 			"config_profile_name_or_id": &schema.StringAttribute{
 				Optional: true,
 				Description: "Name or ID of the config profile to bind to the stream (must be of the config type expected by the stream's factory). " +
-					"Changing it rebuilds the stream with the new profile's value; removing it leaves the stream's current config in place.",
+					"Changing it rebuilds the stream with the new profile's value; removing it rebuilds the stream with its standard stream template's config, as if it had been deployed without one. " +
+					"The profile's value is copied into the stream when it is rebuilt: a later change to the profile itself reaches the stream only when something else rebuilds it.",
 			},
 			"stream_factory_id": &schema.StringAttribute{
 				Computed:      true,
@@ -384,6 +385,10 @@ func (r *connectorStandardStreamResource) Update(ctx context.Context, req resour
 		if !r.applyConfigProfile(ctx, &data, &stream, &resp.Diagnostics) {
 			return
 		}
+	} else if data.ConfigProfileNameOrID.IsNull() && !state.ConfigProfileNameOrID.IsNull() {
+		if !r.applyTemplateConfig(ctx, &data, &stream, &resp.Diagnostics) {
+			return
+		}
 	} else if len(stream.Parameters) > 0 && string(stream.Parameters) != "null" {
 		// A stream built through the factory's config mapping is rebuilt from its parameters; the
 		// engine refuses config alongside them.
@@ -436,6 +441,56 @@ func (r *connectorStandardStreamResource) applyConfigProfile(ctx context.Context
 	}
 	stream.EventSource = b
 	stream.Parameters = nil
+	return true
+}
+
+// applyTemplateConfig puts back the config the stream's standard stream template gives it - its
+// handler config, or the parameters its factory maps to one - so that removing a config profile
+// leaves the stream as deploying it without one would. The rest of the stream is kept as it is.
+func (r *connectorStandardStreamResource) applyTemplateConfig(ctx context.Context, data *ConnectorStandardStreamResourceModel, stream *connectorFactoryStreamAPIModel, diagnostics *diag.Diagnostics) bool {
+	var tmpl struct {
+		EventSource json.RawMessage `json:"eventSource,omitempty"`
+		Parameters  json.RawMessage `json:"parameters,omitempty"`
+	}
+	if ok, _ := r.apiRequest(ctx, http.MethodGet, r.metadataPath(data, ""), nil, &tmpl, diagnostics); !ok {
+		return false
+	}
+	var es, tmplES map[string]any
+	for _, d := range []struct {
+		raw json.RawMessage
+		out *map[string]any
+	}{{stream.EventSource, &es}, {tmpl.EventSource, &tmplES}} {
+		if len(d.raw) > 0 {
+			if err := json.Unmarshal(d.raw, d.out); err != nil {
+				diagnostics.AddError("Unexpected stream event source", err.Error())
+				return false
+			}
+		}
+	}
+	if es == nil {
+		es = map[string]any{}
+	}
+	handler, _ := es["handler"].(map[string]any)
+	if handler == nil {
+		handler = map[string]any{}
+	}
+	delete(handler, "config")
+	if tmplHandler, _ := tmplES["handler"].(map[string]any); tmplHandler != nil && tmplHandler["config"] != nil {
+		handler["config"] = tmplHandler["config"]
+		// The connector service drops a handler config whose event source has no type.
+		es["type"] = "handler"
+	}
+	es["handler"] = handler
+	b, err := json.Marshal(es)
+	if err != nil {
+		diagnostics.AddError("Unexpected stream event source", err.Error())
+		return false
+	}
+	stream.EventSource = b
+	stream.Parameters = nil
+	if len(tmpl.Parameters) > 0 && string(tmpl.Parameters) != "null" {
+		stream.Parameters = tmpl.Parameters
+	}
 	return true
 }
 

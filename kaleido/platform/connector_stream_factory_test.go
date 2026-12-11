@@ -73,6 +73,10 @@ type mockConnectorStreams struct {
 	profiles         map[string]map[string]any
 	// Bodies of every rebuild PUT, in order.
 	rebuilds []map[string]any
+	// The standard stream template's own config: a handler config, or parameters for the
+	// factory's config mapping.
+	templateConfig     map[string]any
+	templateParameters json.RawMessage
 }
 
 func (m *mockConnectorStreams) latest() string {
@@ -100,6 +104,7 @@ func (mp *mockPlatform) registerConnectorStreamMocks() {
 			profileDefault: {"pollingInterval": "1s"},
 			profileFast:    {"pollingInterval": "100ms"},
 		},
+		templateConfig: map[string]any{"pollingInterval": "5s"},
 	}
 	mp.connectorStreams = m
 	reg := func(p, method string, h http.HandlerFunc) { mp.register(connSvcPrefix+p, method, h) }
@@ -154,7 +159,13 @@ func (mp *mockPlatform) registerConnectorStreamMocks() {
 	})
 
 	reg("/metadata/standard-streams/{ss}", http.MethodGet, func(res http.ResponseWriter, req *http.Request) {
-		mp.respond(res, map[string]any{"name": mux.Vars(req)["ss"], "streamFactory": testFactory, "version": m.latest()}, http.StatusOK)
+		tmpl := map[string]any{"name": mux.Vars(req)["ss"], "streamFactory": testFactory, "version": m.latest()}
+		if len(m.templateParameters) > 0 {
+			tmpl["parameters"] = m.templateParameters
+		} else {
+			tmpl["eventSource"] = map[string]any{"type": "handler", "handler": map[string]any{"config": m.templateConfig}}
+		}
+		mp.respond(res, tmpl, http.StatusOK)
 	})
 	reg("/metadata/standard-streams/{ss}/deploy", http.MethodPost, func(res http.ResponseWriter, req *http.Request) {
 		var in ConnectorStandardStreamDeployAPIModel
@@ -172,7 +183,7 @@ func (mp *mockPlatform) registerConnectorStreamMocks() {
 		started := true
 		s := &mockConnectorStream{
 			ID: "st-" + nanoid.New(), Name: in.Name, Started: &started,
-			EventSource:          map[string]any{"type": "handler", "handler": map[string]any{"name": "blocks", "provider": "evm", "config": map[string]any{}}},
+			EventSource:          map[string]any{"type": "handler", "handler": map[string]any{"name": "blocks", "provider": "evm", "config": m.templateConfig}},
 			EventProcessor:       map[string]any{"type": "handler", "handler": map[string]any{"name": "dispatch"}},
 			StreamFactoryID:      f.ID,
 			StreamFactoryVersion: f.Version,
@@ -215,6 +226,10 @@ func (mp *mockPlatform) registerConnectorStreamMocks() {
 		var body map[string]any
 		mp.getBody(req, &body)
 		m.rebuilds = append(m.rebuilds, body)
+		// As the connector service: it re-encodes the event source, and one with no type comes out empty.
+		if es, _ := body["eventSource"].(map[string]any); es != nil && es["type"] == nil {
+			body["eventSource"] = map[string]any{}
+		}
 		var in mockConnectorStream
 		b, _ := json.Marshal(body)
 		require.NoError(mp.t, json.Unmarshal(b, &in))
@@ -268,6 +283,10 @@ resource "kaleido_platform_connector_stream_factory" "block_events" {
 // stdStreamConfig renders the standard stream; factoryVersionExpr is an HCL expression, or "" to
 // omit stream_factory_version.
 func stdStreamConfig(profile, description, factoryVersionExpr string) string {
+	profileLine := ""
+	if profile != "" {
+		profileLine = fmt.Sprintf("  config_profile_name_or_id = %q\n", profile)
+	}
 	extra := ""
 	if description != "" {
 		extra += fmt.Sprintf("  description = %q\n", description)
@@ -280,10 +299,9 @@ resource "kaleido_platform_connector_standard_stream" "new_blocks" {
   environment               = "test-env"
   service                   = "conn-svc"
   name                      = "newBlocks"
-  config_profile_name_or_id = %q
-%s  depends_on                = [kaleido_platform_connector_stream_factory.block_events]
+%s%s  depends_on                = [kaleido_platform_connector_stream_factory.block_events]
 }
-`, profile, extra)
+`, profileLine, extra)
 }
 
 const followFactory = "kaleido_platform_connector_stream_factory.block_events.version"
@@ -726,6 +744,55 @@ func TestConnectorStandardStreamRebuildFromParameters(t *testing.T) {
 				Config: providerConfig + factoryConfig("") + stdStreamConfig(profileDefault, "", followFactory),
 				Check:  resource.TestCheckResourceAttr(stdStreamAddr, "stream_factory_version", "2026.11.0"),
 			},
+		},
+	})
+	require.Len(t, mp.connectorStreams.rebuilds, 1)
+	body := mp.connectorStreams.rebuilds[0]
+	assert.Equal(t, map[string]any{"fromBlock": "latest"}, body["parameters"])
+	_, hasConfig := body["eventSource"].(map[string]any)["handler"].(map[string]any)["config"]
+	assert.False(t, hasConfig)
+}
+
+// Removing the config profile rebuilds the stream with its template's config, as deploying it
+// without a profile would - not with the removed profile's value.
+func TestConnectorStandardStreamConfigProfileRemoved(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{Config: providerConfig + factoryConfig("") + stdStreamConfig(profileFast, "", "")},
+			{
+				Config: providerConfig + factoryConfig("") + stdStreamConfig("", "", ""),
+				Check: func(*terraform.State) error {
+					st := mp.connectorStreams.streams[testStdStream]
+					assert.Equal(t, map[string]any{"pollingInterval": "5s"}, st.EventSource["handler"].(map[string]any)["config"])
+					assert.Equal(t, map[string]any{"block": 1234}, st.Checkpoint, "position kept")
+					return nil
+				},
+			},
+			{Config: providerConfig + factoryConfig("") + stdStreamConfig("", "", ""), PlanOnly: true},
+		},
+	})
+	assert.Equal(t, 1, countCalls(mp, deployCall))
+	assert.Equal(t, 1, countCalls(mp, rebuildCall))
+}
+
+// A template that configures its stream through the factory's config mapping gives back its
+// parameters, and no handler config alongside them.
+func TestConnectorStandardStreamConfigProfileRemovedToParameters(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+	mp.connectorStreams.templateParameters = json.RawMessage(`{"fromBlock":"latest"}`)
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{Config: providerConfig + factoryConfig("") + stdStreamConfig(profileFast, "", "")},
+			{Config: providerConfig + factoryConfig("") + stdStreamConfig("", "", "")},
 		},
 	})
 	require.Len(t, mp.connectorStreams.rebuilds, 1)
