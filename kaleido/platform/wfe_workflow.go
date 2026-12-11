@@ -21,12 +21,14 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"gopkg.in/yaml.v3"
 )
@@ -44,6 +46,7 @@ type WFEWorkflowResourceModel struct {
 	HandlerBindingsJSON       types.String `tfsdk:"handler_bindings_json"`
 	SubflowBindingsJSON       types.String `tfsdk:"subflow_bindings_json"`
 	ConfigProfileBindingsJSON types.String `tfsdk:"config_profile_bindings_json"`
+	Labels                    types.Map    `tfsdk:"labels"`
 }
 
 type WFEWorkflowAPIModel struct {
@@ -56,6 +59,7 @@ type WFEWorkflowAPIModel struct {
 	HandlerBindings       map[string]interface{} `json:"handlerBindings,omitempty"`
 	SubflowBindings       map[string]interface{} `json:"subflowBindings,omitempty"`
 	ConfigProfileBindings map[string]interface{} `json:"configProfileBindings,omitempty"`
+	Labels                map[string]string      `json:"labels,omitempty"`
 }
 
 type Definition map[string]interface{}
@@ -138,6 +142,12 @@ func (r *wfe_workflowResource) Schema(_ context.Context, _ resource.SchemaReques
 				Optional:    true,
 				Description: "The workflow config profile bindings as JSON",
 			},
+			"labels": &schema.MapAttribute{
+				Optional:    true,
+				ElementType: types.StringType,
+				Description: "The workflow's labels, which access to the workflow and to its transactions can be granted on. When set, they are the workflow's whole set of labels: a label added outside Terraform is removed on the next apply. When not set, the workflow's labels are left as they are. Removing this argument does not remove the labels, because the Workflow Engine cannot clear a workflow's labels",
+				Validators:  []validator.Map{mapvalidator.SizeAtLeast(1)},
+			},
 		},
 	}
 }
@@ -166,9 +176,15 @@ func (r *wfe_workflowResource) apiWorkflowVersionPath(data *WFEWorkflowResourceM
 	return fmt.Sprintf("/endpoint/%s/%s/rest/api/v1/workflows/%s/versions", env, service, url.PathEscape(idOrName))
 }
 
-func (r *wfe_workflowResource) toAPI(data *WFEWorkflowResourceModel, api *WFEWorkflowAPIModel, diagnostics *diag.Diagnostics) {
+func (r *wfe_workflowResource) toAPI(ctx context.Context, data *WFEWorkflowResourceModel, api *WFEWorkflowAPIModel, diagnostics *diag.Diagnostics) {
 	api.Name = data.Name.ValueString()
 	api.Description = data.Description.ValueString()
+
+	if !data.Labels.IsNull() {
+		labels := make(map[string]string)
+		diagnostics.Append(data.Labels.ElementsAs(ctx, &labels, false)...)
+		api.Labels = labels
+	}
 
 	if !data.HandlerBindingsJSON.IsNull() && data.HandlerBindingsJSON.ValueString() != "" {
 		handlerBindings := make(map[string]interface{})
@@ -198,10 +214,22 @@ func (r *wfe_workflowResource) toAPI(data *WFEWorkflowResourceModel, api *WFEWor
 	}
 }
 
-func (r *wfe_workflowResource) toData(api *WFEWorkflowAPIModel, data *WFEWorkflowResourceModel, diagnostics *diag.Diagnostics) {
+func (r *wfe_workflowResource) toData(ctx context.Context, api *WFEWorkflowAPIModel, data *WFEWorkflowResourceModel, diagnostics *diag.Diagnostics) {
 	data.ID = types.StringValue(api.ID)
 	data.Name = types.StringValue(api.Name)
 	data.AppliedVersion = types.StringValue(api.CurrentVersion)
+
+	// Labels are read back only when the configuration sets them. A workflow
+	// whose labels are not managed here keeps whatever labels it has.
+	if !data.Labels.IsNull() {
+		labels := api.Labels
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labelsMap, d := types.MapValueFrom(ctx, types.StringType, labels)
+		diagnostics.Append(d...)
+		data.Labels = labelsMap
+	}
 
 	// Note: environment and service are not returned by the API, they remain as set in the resource
 
@@ -246,7 +274,7 @@ func (r *wfe_workflowResource) Create(ctx context.Context, req resource.CreateRe
 	}
 
 	var api WFEWorkflowAPIModel
-	r.toAPI(&data, &api, &resp.Diagnostics)
+	r.toAPI(ctx, &data, &api, &resp.Diagnostics)
 
 	// Create the workflow
 	ok, _ := r.apiRequest(ctx, http.MethodPut, r.apiPath(&data, api.Name), &api, &api, &resp.Diagnostics)
@@ -274,7 +302,7 @@ func (r *wfe_workflowResource) Create(ctx context.Context, req resource.CreateRe
 		return
 	}
 
-	r.toData(&updatedAPI, &data, &resp.Diagnostics)
+	r.toData(ctx, &updatedAPI, &data, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
@@ -295,7 +323,7 @@ func (r *wfe_workflowResource) Read(ctx context.Context, req resource.ReadReques
 		return
 	}
 
-	r.toData(&api, &data, &resp.Diagnostics)
+	r.toData(ctx, &api, &data, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
@@ -307,12 +335,33 @@ func (r *wfe_workflowResource) Update(ctx context.Context, req resource.UpdateRe
 		return
 	}
 
+	var stateLabels types.Map
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("labels"), &stateLabels)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	var api WFEWorkflowAPIModel
-	r.toAPI(&data, &api, &resp.Diagnostics)
+	r.toAPI(ctx, &data, &api, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	workflowID := data.ID.ValueString()
 
-	// Update the workflow metadata
-	ok, _ := r.apiRequest(ctx, http.MethodPatch, r.apiPath(&data, workflowID), &api, &api, &resp.Diagnostics)
+	// Update the workflow metadata. A PATCH adds the labels it is given to the
+	// workflow's labels, so a label removed from the configuration would stay.
+	// A PUT replaces them, so a workflow with labels is updated with a PUT.
+	updateMethod := http.MethodPatch
+	if !data.Labels.IsNull() {
+		updateMethod = http.MethodPut
+	}
+	if data.Labels.IsNull() && !stateLabels.IsNull() {
+		resp.Diagnostics.AddWarning(
+			"Workflow labels are no longer managed",
+			fmt.Sprintf("The labels argument was removed from workflow '%s'. The workflow keeps the labels it has: the Workflow Engine cannot clear a workflow's labels.", api.Name),
+		)
+	}
+	ok, _ := r.apiRequest(ctx, updateMethod, r.apiPath(&data, workflowID), &api, &api, &resp.Diagnostics)
 	if !ok {
 		return
 	}
@@ -337,7 +386,7 @@ func (r *wfe_workflowResource) Update(ctx context.Context, req resource.UpdateRe
 		return
 	}
 
-	r.toData(&updatedAPI, &data, &resp.Diagnostics)
+	r.toData(ctx, &updatedAPI, &data, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 

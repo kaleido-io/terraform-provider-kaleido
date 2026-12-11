@@ -14,13 +14,16 @@
 package platform
 
 import (
+	"fmt"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/aidarkhanov/nanoid"
 	"github.com/gorilla/mux"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	_ "embed"
 )
@@ -186,6 +189,130 @@ func TestWFEWorkflow2(t *testing.T) {
 	})
 }
 
+var wfe_workflow_labels_flow = `
+  flow_yaml = yamlencode({
+    "stages" = [
+      { "name" = "done", "type" = "success" },
+      { "name" = "failed", "type" = "failure" }
+    ]
+  })
+`
+
+var wfe_workflow_labels_step1 = `
+resource "kaleido_platform_wfe_workflow" "test_workflow" {
+  environment = "test-env"
+  service = "test-service"
+  name = "test-workflow"
+  labels = {
+    "team"  = "payments"
+    "stage" = "pilot"
+  }
+` + wfe_workflow_labels_flow + `
+}
+`
+
+var wfe_workflow_labels_step2 = `
+resource "kaleido_platform_wfe_workflow" "test_workflow" {
+  environment = "test-env"
+  service = "test-service"
+  name = "test-workflow"
+  labels = {
+    "team" = "settlements"
+  }
+` + wfe_workflow_labels_flow + `
+}
+`
+
+var wfe_workflow_labels_step3 = `
+resource "kaleido_platform_wfe_workflow" "test_workflow" {
+  environment = "test-env"
+  service = "test-service"
+  name = "test-workflow"
+` + wfe_workflow_labels_flow + `
+}
+`
+
+// A workflow's labels are set when it is created. A changed set replaces the
+// workflow's labels, so a label left out is removed. With the argument
+// removed, the labels are no longer managed and the workflow keeps them.
+func TestWFEWorkflowLabels(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer func() {
+		mp.checkClearCalls([]string{
+			// Create with two labels
+			"PUT /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}",
+			"POST /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}/versions",
+			"GET /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}",
+			"GET /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}",
+			"GET /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}",
+			// Change the labels: a PUT, which replaces them
+			"PUT /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}",
+			"POST /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}/versions",
+			"GET /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}",
+			"GET /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}",
+			"GET /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}",
+			// Remove the argument: a PATCH, which leaves them
+			"PATCH /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}",
+			"POST /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}/versions",
+			"GET /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}",
+			"GET /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}",
+			"DELETE /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}",
+			"GET /endpoint/{env}/{service}/rest/api/v1/workflows/{workflow}",
+		})
+		mp.server.Close()
+	}()
+
+	wfe_workflow_resource := "kaleido_platform_wfe_workflow.test_workflow"
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{
+				Config: providerConfig + wfe_workflow_labels_step1,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(wfe_workflow_resource, "labels.%", "2"),
+					resource.TestCheckResourceAttr(wfe_workflow_resource, "labels.team", "payments"),
+					resource.TestCheckResourceAttr(wfe_workflow_resource, "labels.stage", "pilot"),
+					func(_ *terraform.State) error {
+						return expectWFEWorkflowLabels(mp, map[string]string{"team": "payments", "stage": "pilot"})
+					},
+				),
+			},
+			{
+				Config: providerConfig + wfe_workflow_labels_step2,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(wfe_workflow_resource, "labels.%", "1"),
+					resource.TestCheckResourceAttr(wfe_workflow_resource, "labels.team", "settlements"),
+					func(_ *terraform.State) error {
+						return expectWFEWorkflowLabels(mp, map[string]string{"team": "settlements"})
+					},
+				),
+			},
+			{
+				Config: providerConfig + wfe_workflow_labels_step3,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr(wfe_workflow_resource, "labels.%"),
+					func(_ *terraform.State) error {
+						return expectWFEWorkflowLabels(mp, map[string]string{"team": "settlements"})
+					},
+				),
+			},
+		},
+	})
+}
+
+// The labels the mock platform holds for the test workflow
+func expectWFEWorkflowLabels(mp *mockPlatform, expected map[string]string) error {
+	workflow, exists := mp.wfeWorkflows["test-workflow"]
+	if !exists {
+		return fmt.Errorf("the workflow was not created")
+	}
+	if !reflect.DeepEqual(workflow.Labels, expected) {
+		return fmt.Errorf("expected the workflow's labels to be %v, and they are %v", expected, workflow.Labels)
+	}
+	return nil
+}
+
 // WFE Workflow handlers
 func (mp *mockPlatform) putWFEWorkflow(res http.ResponseWriter, req *http.Request) {
 	vars := mux.Vars(req)
@@ -200,6 +327,8 @@ func (mp *mockPlatform) putWFEWorkflow(res http.ResponseWriter, req *http.Reques
 	} else {
 		newWorkflow.ID = workflow.ID
 		newWorkflow.Name = workflow.Name
+		newWorkflow.Created = workflow.Created
+		newWorkflow.CurrentVersion = workflow.CurrentVersion
 	}
 	newWorkflow.Updated = &now
 	//Store by both ID and name for lookup
@@ -245,6 +374,13 @@ func (mp *mockPlatform) patchWFEWorkflow(res http.ResponseWriter, req *http.Requ
 	}
 	if workflowUpdates.Description != "" {
 		workflow.Description = workflowUpdates.Description
+	}
+	// The engine adds the labels of a PATCH to the workflow's labels
+	for key, value := range workflowUpdates.Labels {
+		if workflow.Labels == nil {
+			workflow.Labels = make(map[string]string)
+		}
+		workflow.Labels[key] = value
 	}
 	now := time.Now().UTC()
 	workflow.Updated = &now

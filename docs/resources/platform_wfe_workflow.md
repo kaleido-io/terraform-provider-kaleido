@@ -27,6 +27,7 @@ The Workflow Engine Workflow resource allows you to manage workflows in the Work
 - `config_profile_bindings_json` (String) The workflow config profile bindings as JSON
 - `description` (String) Description of the workflow
 - `handler_bindings_json` (String) The workflow handler bindings as JSON
+- `labels` (Map of String) The workflow's labels, which access to the workflow and to its transactions can be granted on. When set, they are the workflow's whole set of labels: a label added outside Terraform is removed on the next apply. When not set, the workflow's labels are left as they are. Removing this argument does not remove the labels, because the Workflow Engine cannot clear a workflow's labels
 - `subflow_bindings_json` (String) The workflow subflow bindings as JSON
 
 ### Read-Only

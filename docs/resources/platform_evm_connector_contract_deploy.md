@@ -29,6 +29,7 @@ Deploys a smart contract to an EVM chain through the 'contract/deploy' operation
 - `gas` (String) Optional gas limit. When set, gas estimation is skipped
 - `idempotency_key` (String) Idempotency key for the workflow-engine transaction. When unset, a deterministic key is derived from the deployment inputs so this resource only ever submits one unique transaction. Set explicitly to force a distinct deployment with otherwise identical inputs.
 - `ignore_destroy` (Boolean) When true, destroy leaves the workflow-engine transaction record in place (the contract itself always remains on-chain)
+- `labels` (Map of String) Labels of the deployment transaction, which access to the transaction can be granted on. They are set when the transaction is submitted: changing them afterwards does not change the labels of a transaction that already exists.
 - `nonce` (String) Optional nonce override for gap recovery
 - `options_json` (String) Additional options for the deployment, as a JSON object string (EVM connector semantics)
 - `params_json` (String) Constructor parameters as a JSON array or object string

@@ -22,12 +22,14 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/kaleido-io/terraform-provider-kaleido/kaleido/kaleidobase"
@@ -49,6 +51,7 @@ type EVMConnectorContractDeployResourceModel struct {
 	Nonce           types.String `tfsdk:"nonce"`
 	OptionsJSON     types.String `tfsdk:"options_json"`
 	IdempotencyKey  types.String `tfsdk:"idempotency_key"`
+	Labels          types.Map    `tfsdk:"labels"`
 	WaitTimeout     types.String `tfsdk:"wait_timeout"`
 	IgnoreDestroy   types.Bool   `tfsdk:"ignore_destroy"`
 	ContractAddress types.String `tfsdk:"contract_address"`
@@ -70,6 +73,7 @@ type EVMConnectorDeployInputAPIModel struct {
 
 type EVMConnectorDeploySubmitAPIModel struct {
 	IdempotencyKey string                          `json:"idempotencyKey"`
+	Labels         map[string]string               `json:"labels,omitempty"`
 	Input          EVMConnectorDeployInputAPIModel `json:"input"`
 }
 
@@ -179,6 +183,12 @@ func (r *evmConnectorContractDeployResource) Schema(_ context.Context, _ resourc
 				Description:   "Additional options for the deployment, as a JSON object string (EVM connector semantics)",
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
+			"labels": &schema.MapAttribute{
+				Optional:    true,
+				ElementType: types.StringType,
+				Description: "Labels of the deployment transaction, which access to the transaction can be granted on. They are set when the transaction is submitted: changing them afterwards does not change the labels of a transaction that already exists.",
+				Validators:  []validator.Map{mapvalidator.SizeAtLeast(1)},
+			},
 			"idempotency_key": &schema.StringAttribute{
 				Optional: true,
 				Computed: true,
@@ -249,6 +259,13 @@ func (data *EVMConnectorContractDeployResourceModel) deriveIdempotencyKey() stri
 
 func (data *EVMConnectorContractDeployResourceModel) toAPI(api *EVMConnectorDeploySubmitAPIModel, diagnostics *diag.Diagnostics) bool {
 	api.IdempotencyKey = data.IdempotencyKey.ValueString()
+	if !data.Labels.IsNull() {
+		labels := make(map[string]string)
+		for name, value := range data.Labels.Elements() {
+			labels[name] = value.(types.String).ValueString()
+		}
+		api.Labels = labels
+	}
 	api.Input = EVMConnectorDeployInputAPIModel{
 		Key:      data.Key.ValueString(),
 		Bytecode: data.Bytecode.ValueString(),

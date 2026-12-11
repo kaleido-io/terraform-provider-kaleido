@@ -20,12 +20,14 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
@@ -39,6 +41,12 @@ type ConnectorCustomAPIResourceModel struct {
 	Bytecode         types.String `tfsdk:"bytecode"`
 	DevDoc           types.String `tfsdk:"devdoc"`
 	FlowTypeBindings types.Map    `tfsdk:"flow_type_bindings"`
+	Labels           types.Map    `tfsdk:"labels"`
+}
+
+// CustomAPILabels is the body that sets the labels of a deployed custom API.
+type CustomAPILabels struct {
+	Labels map[string]string `json:"labels"`
 }
 
 type CustomAPIDeploy struct {
@@ -110,6 +118,12 @@ func (r *connectorCustomAPIResource) Schema(_ context.Context, _ resource.Schema
 				Optional:    true,
 				ElementType: types.StringType,
 				Description: "Optional map of flow type to flow name. If not provided, will be auto-discovered from connector flows.",
+			},
+			"labels": &schema.MapAttribute{
+				Optional:    true,
+				ElementType: types.StringType,
+				Description: "The custom API's labels, which access to the API and to its transactions can be granted on. The API is deployed again on every change, so these are its whole set of labels.",
+				Validators:  []validator.Map{mapvalidator.SizeAtLeast(1)},
 			},
 		},
 	}
@@ -248,6 +262,23 @@ func (r *connectorCustomAPIResource) deployCustomAPI(ctx context.Context, data *
 	}
 
 	ok, _ = r.apiRequest(ctx, http.MethodPost, r.apiPath(data, "/api/v1/metadata/custom-api"), deployBody, nil, diagnostics)
+	if !ok {
+		return false
+	}
+
+	// The deploy request takes no labels, so they are set on the API it
+	// created. The API was deleted above and created again, so it has no
+	// labels of its own for these to be added to.
+	if data.Labels.IsNull() {
+		return true
+	}
+	labels := make(map[string]string)
+	diagnostics.Append(data.Labels.ElementsAs(ctx, &labels, false)...)
+	if diagnostics.HasError() {
+		return false
+	}
+	labelsBody := CustomAPILabels{Labels: labels}
+	ok, _ = r.apiRequest(ctx, http.MethodPatch, r.apiPath(data, fmt.Sprintf("/api/v1/apis/%s", data.Name.ValueString())), labelsBody, nil, diagnostics)
 	return ok
 }
 
