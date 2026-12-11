@@ -3,12 +3,12 @@
 page_title: "kaleido_platform_connector_template_versions Data Source - terraform-provider-kaleido"
 subcategory: ""
 description: |-
-  The template versions a connector service stores for one connector flow, standard API or config type, newest first. Set a connector flow's version to latest to have it upgrade whenever the connector offers a newer template - the upgrade still appears in the plan, so it is always reviewable.
+  The template versions a connector service stores for one connector flow, standard API, config type, stream factory or standard stream, newest first. Set a connector flow's version to latest to have it upgrade whenever the connector offers a newer template - the upgrade still appears in the plan, so it is always reviewable. A stream factory's version can be set to latest the same way - it is the only version a stream factory can move to.
 ---
 
 # kaleido_platform_connector_template_versions (Data Source)
 
-The template versions a connector service stores for one connector flow, standard API or config type, newest first. Set a connector flow's `version` to `latest` to have it upgrade whenever the connector offers a newer template - the upgrade still appears in the plan, so it is always reviewable.
+The template versions a connector service stores for one connector flow, standard API, config type, stream factory or standard stream, newest first. Set a connector flow's `version` to `latest` to have it upgrade whenever the connector offers a newer template - the upgrade still appears in the plan, so it is always reviewable. A stream factory's `version` can be set to `latest` the same way - it is the only version a stream factory can move to.
 
 ## Example Usage
 
@@ -43,8 +43,8 @@ output "submission_supported_versions" {
 ### Required
 
 - `environment` (String) Environment ID
-- `type` (String) What the template is: connector_flow, standard_api or config_type.
-- `name` (String) Template name - for a connector flow or standard API its name (e.g. submission), for a config type its full name (e.g. evm.gasPricing).
+- `type` (String) What the template is: connector_flow, standard_api, config_type, stream_factory or standard_stream.
+- `name` (String) Template name - for a connector flow, standard API, stream factory or standard stream its name (e.g. submission, blockEvents), for a config type its full name (e.g. evm.gasPricing).
 - `service` (String) Connector service ID
 
 ### Read-Only

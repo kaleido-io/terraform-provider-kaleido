@@ -21,6 +21,10 @@ Deploys a connector stream factory from a connector service's embedded definitio
 - `name` (String) Stream factory template name (e.g. blockEvents, transactionEvents)
 - `service` (String) Connector service ID
 
+### Optional
+
+- `version` (String) Template version of the deployed stream factory. A stream factory only moves forward, and only to the newest template the connector service stores, so the one value that can be set here besides the deployed version is that latest version - see the kaleido_platform_connector_template_versions data source (type = "stream_factory"). Raising it upgrades the factory in place; streams already built from it keep working, and are rebuilt on the new version when their stream_factory_version is raised to match. If omitted, the factory is deployed at the latest version and then held there. Null when the connector service does not record stream factory versions.
+
 ### Read-Only
 
 - `config_type` (String) The config type this factory expects on its streams, as reported by the connector.
