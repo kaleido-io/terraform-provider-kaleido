@@ -78,6 +78,31 @@ func lastFlowRequest(mp *mockPlatform) map[string]interface{} {
 	return mp.connectorFlowRequests[len(mp.connectorFlowRequests)-1]
 }
 
+// bindingProfile and bindingJSONata check one field of the binding the mock connector service
+// holds for a binding name, "" meaning unset.
+func bindingProfile(mp *mockPlatform, name, want string) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		got := mp.connectorFlows["test-env/test-service/submission"].ConfigProfileBindings[name].ConfigProfileID
+		if got != want {
+			return fmt.Errorf("binding %s: want profile %q, got %q", name, want, got)
+		}
+		return nil
+	}
+}
+
+func bindingJSONata(mp *mockPlatform, name, want string) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		got := ""
+		if dm := mp.connectorFlows["test-env/test-service/submission"].ConfigProfileBindings[name].DynamicMapping; dm != nil {
+			got = dm.JSONata
+		}
+		if got != want {
+			return fmt.Errorf("binding %s: want jsonata %q, got %q", name, want, got)
+		}
+		return nil
+	}
+}
+
 func sentBinding(mp *mockPlatform, configType string) (interface{}, bool) {
 	b, _ := lastFlowRequest(mp)["configTypeBindings"].(map[string]interface{})
 	v, ok := b[configType]
@@ -115,7 +140,7 @@ func TestConnectorFlowUnpinned(t *testing.T) {
 				Config:    providerConfig + connectorFlowConfig("", bindGasFast, ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(flowResource, "version", "2026.03.0"),
-					resource.TestCheckResourceAttr(flowResource, "config_profile_bindings.gasPricing.config_profile_id", "cfp-gas-fast"),
+					bindingProfile(mp, "gasPricing", "cfp-gas-fast"),
 					func(*terraform.State) error {
 						assert.Equal(t, "2026.03.0", lastFlowRequest(mp)["version"], "a binding-only change sends the held version")
 						return nil
@@ -236,8 +261,8 @@ func TestConnectorFlowConfigProfilesSelection(t *testing.T) {
 			{
 				Config: providerConfig + connectorFlowConfig("", "", gasSelectable),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(flowResource, "config_profile_bindings.gasPricing.config_profile_id", gasStandardID),
-					resource.TestCheckResourceAttr(flowResource, "config_profile_bindings.gasPricing.jsonata", "state.input.options.gasPricing.configProfileName"),
+					bindingProfile(mp, "gasPricing", gasStandardID),
+					bindingJSONata(mp, "gasPricing", "state.input.options.gasPricing.configProfileName"),
 					func(*terraform.State) error {
 						b, _ := sentBinding(mp, "evm.gasPricing")
 						entry := b.(map[string]interface{})
@@ -253,8 +278,8 @@ func TestConnectorFlowConfigProfilesSelection(t *testing.T) {
 			{
 				Config: providerConfig + connectorFlowConfig("", "", gasFixedOnly),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(flowResource, "config_profile_bindings.gasPricing.config_profile_id", gasStandardID),
-					resource.TestCheckNoResourceAttr(flowResource, "config_profile_bindings.gasPricing.jsonata"),
+					bindingProfile(mp, "gasPricing", gasStandardID),
+					bindingJSONata(mp, "gasPricing", ""),
 					func(*terraform.State) error {
 						b, _ := sentBinding(mp, "evm.gasPricing")
 						_, hasMapping := b.(map[string]interface{})["dynamicMapping"]
@@ -280,15 +305,15 @@ func TestConnectorFlowBothMapsTogether(t *testing.T) {
 			{
 				Config: providerConfig + connectorFlowConfig("", bindPrioritize, gasSelectable),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(flowResource, "config_profile_bindings.prioritization.config_profile_id", "cfp-prioritize"),
-					resource.TestCheckResourceAttr(flowResource, "config_profile_bindings.gasPricing.jsonata", "state.input.options.gasPricing.configProfileName"),
+					bindingProfile(mp, "prioritization", "cfp-prioritize"),
+					bindingJSONata(mp, "gasPricing", "state.input.options.gasPricing.configProfileName"),
 				),
 			},
 			{
 				Config: providerConfig + connectorFlowConfig("", bindGasStandard+bindPrioritize, ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(flowResource, "config_profile_bindings.gasPricing.config_profile_id", "cfp-gas-standard"),
-					resource.TestCheckNoResourceAttr(flowResource, "config_profile_bindings.gasPricing.jsonata"),
+					bindingProfile(mp, "gasPricing", "cfp-gas-standard"),
+					bindingJSONata(mp, "gasPricing", ""),
 				),
 			},
 		},
@@ -343,12 +368,12 @@ func TestConnectorFlowUnbindOptional(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: providerConfig + connectorFlowConfig("", bindGasStandard+bindPrioritize, ""),
-				Check:  resource.TestCheckResourceAttr(flowResource, "config_profile_bindings.prioritization.config_profile_id", "cfp-prioritize"),
+				Check:  bindingProfile(mp, "prioritization", "cfp-prioritize"),
 			},
 			{
 				Config: providerConfig + connectorFlowConfig("", bindGasStandard, ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckNoResourceAttr(flowResource, "config_profile_bindings.prioritization.config_profile_id"),
+					bindingProfile(mp, "prioritization", ""),
 					func(*terraform.State) error {
 						v, sent := sentBinding(mp, "evm.prioritization")
 						assert.True(t, sent, "the removed optional type is sent")
@@ -477,7 +502,7 @@ func TestConnectorFlowDriftIsDetectedAndReverted(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(b map[string]ConfigProfileBindingTargetAPIModel)
-		check  resource.TestCheckFunc
+		check  func(mp *mockPlatform) resource.TestCheckFunc
 	}{
 		{
 			name: "dynamic mapping added",
@@ -486,21 +511,21 @@ func TestConnectorFlowDriftIsDetectedAndReverted(t *testing.T) {
 				g.DynamicMapping = &ConfigProfileDynamicMappingAPIModel{JSONata: "state.input.injected"}
 				b["gasPricing"] = g
 			},
-			check: resource.TestCheckNoResourceAttr(flowResource, "config_profile_bindings.gasPricing.jsonata"),
+			check: func(mp *mockPlatform) resource.TestCheckFunc { return bindingJSONata(mp, "gasPricing", "") },
 		},
 		{
 			name: "profile re-pointed",
 			change: func(b map[string]ConfigProfileBindingTargetAPIModel) {
 				b["gasPricing"] = ConfigProfileBindingTargetAPIModel{ConfigProfileID: "fcp:someoneElse"}
 			},
-			check: resource.TestCheckResourceAttr(flowResource, "config_profile_bindings.gasPricing.config_profile_id", gasStandardID),
+			check: func(mp *mockPlatform) resource.TestCheckFunc { return bindingProfile(mp, "gasPricing", gasStandardID) },
 		},
 		{
 			name: "optional type bound",
 			change: func(b map[string]ConfigProfileBindingTargetAPIModel) {
 				b["prioritization"] = ConfigProfileBindingTargetAPIModel{ConfigProfileID: prioritizeID}
 			},
-			check: resource.TestCheckNoResourceAttr(flowResource, "config_profile_bindings.prioritization.config_profile_id"),
+			check: func(mp *mockPlatform) resource.TestCheckFunc { return bindingProfile(mp, "prioritization", "") },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -513,7 +538,7 @@ func TestConnectorFlowDriftIsDetectedAndReverted(t *testing.T) {
 				Steps: []resource.TestStep{
 					{Config: config},
 					{PreConfig: outOfBand(mp, tc.change), Config: config, PlanOnly: true, ExpectNonEmptyPlan: true},
-					{Config: config, Check: tc.check},
+					{Config: config, Check: tc.check(mp)},
 				},
 			})
 		})
@@ -536,7 +561,7 @@ func TestConnectorFlowDriftUnboundOptionalIsRebound(t *testing.T) {
 				PlanOnly:           true,
 				ExpectNonEmptyPlan: true,
 			},
-			{Config: config, Check: resource.TestCheckResourceAttr(flowResource, "config_profile_bindings.prioritization.config_profile_id", prioritizeID)},
+			{Config: config, Check: bindingProfile(mp, "prioritization", prioritizeID)},
 		},
 	})
 }

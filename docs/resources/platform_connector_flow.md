@@ -147,7 +147,6 @@ resource "kaleido_platform_connector_flow" "query" {
 
 ### Read-Only
 
-- `config_profile_bindings` (Attributes Map) The deployed flow's config profile bindings as the connector service reports them, keyed by binding name (a config type can fan out to several binding names). (see [below for nested schema](#nestedatt--config_profile_bindings))
 - `current_version` (String) The workflow version currently active on the deployed flow. Normally equal to version; differs only if the flow was rolled back outside Terraform.
 - `flow_type` (String) The flow type as reported by the deployed workflow (e.g. submission, query).
 - `id` (String) The ID of this resource.
@@ -159,12 +158,3 @@ Optional:
 
 - `jsonata` (String) JSONata expression evaluated against each transaction's state; its result is the name of the config profile to use. The named profile need not be bound - it only has to exist on the service and be of this config type. Only config types bound to a flow stage can use this; those bound to the monitor (for EVM: confirmations, nonceAssignment, prioritization) cannot. Without `profile_id`, a transaction for which the expression yields nothing fails.
 - `profile_id` (String) ID of an existing config profile of this config type - reference the profile resource's `id` (e.g. kaleido_platform_connector_config_profile.default.id). A name is rejected: the connector resolves the profile once, when the flow is deployed or upgraded, so binding by name would leave the flow pointing at a deleted profile if one were ever replaced under the same name. With `jsonata`, it is the fallback used when the expression yields no profile.
-
-
-<a id="nestedatt--config_profile_bindings"></a>
-### Nested Schema for `config_profile_bindings`
-
-Read-Only:
-
-- `config_profile_id` (String)
-- `jsonata` (String)

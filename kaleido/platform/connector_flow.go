@@ -33,17 +33,16 @@ import (
 )
 
 type ConnectorFlowResourceModel struct {
-	ID                    types.String `tfsdk:"id"`
-	Environment           types.String `tfsdk:"environment"`
-	Service               types.String `tfsdk:"service"`
-	Name                  types.String `tfsdk:"name"`
-	Description           types.String `tfsdk:"description"`
-	ConfigTypeBindings    types.Map    `tfsdk:"config_type_bindings"`
-	ConfigProfiles        types.Map    `tfsdk:"config_profiles"`
-	ConfigProfileBindings types.Map    `tfsdk:"config_profile_bindings"`
-	Version               types.String `tfsdk:"version"`
-	FlowType              types.String `tfsdk:"flow_type"`
-	CurrentVersion        types.String `tfsdk:"current_version"`
+	ID                 types.String `tfsdk:"id"`
+	Environment        types.String `tfsdk:"environment"`
+	Service            types.String `tfsdk:"service"`
+	Name               types.String `tfsdk:"name"`
+	Description        types.String `tfsdk:"description"`
+	ConfigTypeBindings types.Map    `tfsdk:"config_type_bindings"`
+	ConfigProfiles     types.Map    `tfsdk:"config_profiles"`
+	Version            types.String `tfsdk:"version"`
+	FlowType           types.String `tfsdk:"flow_type"`
+	CurrentVersion     types.String `tfsdk:"current_version"`
 }
 
 type ConfigProfileDynamicMappingInput struct {
@@ -108,11 +107,6 @@ const connectorReferenceVersionLabel = "connector_reference_version"
 // ten alphanumerics, in its regular (fcp:) or Kubernetes-safe (fcp-) form. The engine documents the
 // KID format as a stable integration contract (kap-utils/pkg/kid).
 var configProfileIDPattern = regexp.MustCompile(`^fcp[-:][A-Za-z0-9]{10}$`)
-
-var configProfileBindingAttrTypes = map[string]attr.Type{
-	"config_profile_id": types.StringType,
-	"jsonata":           types.StringType,
-}
 
 func ConnectorFlowResourceFactory() resource.Resource {
 	return &connectorFlowResource{}
@@ -195,17 +189,6 @@ func (r *connectorFlowResource) Schema(_ context.Context, _ resource.SchemaReque
 								"Only config types bound to a flow stage can use this; those bound to the monitor (for EVM: confirmations, nonceAssignment, prioritization) cannot. " +
 								"Without `profile_id`, a transaction for which the expression yields nothing fails.",
 						},
-					},
-				},
-			},
-			"config_profile_bindings": &schema.MapNestedAttribute{
-				Computed: true,
-				Description: "The deployed flow's config profile bindings as the connector service reports them, keyed by binding name " +
-					"(a config type can fan out to several binding names).",
-				NestedObject: schema.NestedAttributeObject{
-					Attributes: map[string]schema.Attribute{
-						"config_profile_id": &schema.StringAttribute{Computed: true},
-						"jsonata":           &schema.StringAttribute{Computed: true},
 					},
 				},
 			},
@@ -462,26 +445,6 @@ func (r *connectorFlowResource) toData(api *ConnectorFlowAPIModel, data *Connect
 	// surfaces as a plan diff against a pinned value.
 	data.Version = types.StringValue(deployedTemplateVersion(api))
 
-	bindings := map[string]attr.Value{}
-	for name, b := range api.ConfigProfileBindings {
-		jsonata := types.StringNull()
-		if b.DynamicMapping != nil && b.DynamicMapping.JSONata != "" {
-			jsonata = types.StringValue(b.DynamicMapping.JSONata)
-		}
-		profileID := types.StringNull()
-		if b.ConfigProfileID != "" {
-			profileID = types.StringValue(b.ConfigProfileID)
-		}
-		obj, d := types.ObjectValue(configProfileBindingAttrTypes, map[string]attr.Value{
-			"config_profile_id": profileID,
-			"jsonata":           jsonata,
-		})
-		diagnostics.Append(d...)
-		bindings[name] = obj
-	}
-	m, d := types.MapValue(types.ObjectType{AttrTypes: configProfileBindingAttrTypes}, bindings)
-	diagnostics.Append(d...)
-	data.ConfigProfileBindings = m
 }
 
 func deployedTemplateVersion(api *ConnectorFlowAPIModel) string {
