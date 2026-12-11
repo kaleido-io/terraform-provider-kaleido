@@ -49,8 +49,8 @@ output "submission_supported_versions" {
 
 ### Read-Only
 
-- `latest` (String) The newest version the connector service stores - the one deployed when a connector flow's version is omitted.
-- `versions` (Attributes List) Every stored version, newest first. (see [below for nested schema](#nestedatt--versions))
+- `latest` (String) The newest version the connector service stores - the one deployed when a connector flow's version is omitted. Null when the connector runtime does not version this type of template.
+- `versions` (Attributes List) Every stored version, newest first. Empty when the connector runtime does not version this type of template. (see [below for nested schema](#nestedatt--versions))
 
 <a id="nestedatt--versions"></a>
 ### Nested Schema for `versions`

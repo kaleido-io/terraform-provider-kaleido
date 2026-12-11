@@ -144,6 +144,14 @@ func (mp *mockPlatform) registerConnectorStreamMocks() {
 		}
 		mp.respond(res, out, http.StatusOK)
 	})
+	// The stream factory template itself: on every connector runtime, versioned or not.
+	reg("/metadata/connector-stream-factories/{sf}", http.MethodGet, func(res http.ResponseWriter, req *http.Request) {
+		if name := mux.Vars(req)["sf"]; name == testFactory {
+			mp.respond(res, map[string]any{"name": name}, http.StatusOK)
+			return
+		}
+		mp.respond(res, errBody("KA190000", "template not found"), http.StatusNotFound)
+	})
 	reg("/stream-factories/{sf}", http.MethodGet, func(res http.ResponseWriter, req *http.Request) {
 		if f := m.factory(mux.Vars(req)["sf"]); f != nil {
 			mp.respond(res, f, http.StatusOK)
@@ -800,6 +808,72 @@ func TestConnectorStandardStreamConfigProfileRemovedToParameters(t *testing.T) {
 	assert.Equal(t, map[string]any{"fromBlock": "latest"}, body["parameters"])
 	_, hasConfig := body["eventSource"].(map[string]any)["handler"].(map[string]any)["config"]
 	assert.False(t, hasConfig)
+}
+
+func streamFactoryVersionsConfig(name string) string {
+	return fmt.Sprintf(`
+data "kaleido_platform_connector_template_versions" "sf" {
+  environment = "test-env"
+  service     = "conn-svc"
+  type        = "stream_factory"
+  name        = %q
+}
+`, name)
+}
+
+// On a connector runtime that versions stream factories, the data source lists the versions.
+func TestConnectorTemplateVersionsStreamFactory(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+	mp.connectorStreams.templateVersions = []string{"2026.10.0", "2026.12.0"}
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{{
+			Config: providerConfig + streamFactoryVersionsConfig(testFactory),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("data.kaleido_platform_connector_template_versions.sf", "latest", "2026.12.0"),
+				resource.TestCheckResourceAttr("data.kaleido_platform_connector_template_versions.sf", "versions.#", "2"),
+			),
+		}},
+	})
+}
+
+// On a connector runtime that does not version stream factories, the data source reads as no
+// versions rather than failing, so configuration can read it whatever the runtime.
+func TestConnectorTemplateVersionsUnversionedRuntime(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+	mp.connectorStreams.templateVersions = nil
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{{
+			Config: providerConfig + streamFactoryVersionsConfig(testFactory),
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckNoResourceAttr("data.kaleido_platform_connector_template_versions.sf", "latest"),
+				resource.TestCheckResourceAttr("data.kaleido_platform_connector_template_versions.sf", "versions.#", "0"),
+			),
+		}},
+	})
+}
+
+// A template that does not exist is still an error, whatever the runtime.
+func TestConnectorTemplateVersionsUnknownTemplate(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer mp.server.Close()
+	mp.connectorStreams.templateVersions = nil
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{{
+			Config:      providerConfig + streamFactoryVersionsConfig("noSuchFactory"),
+			ExpectError: regexp.MustCompile(`no stream_factory template named "noSuchFactory"`),
+		}},
+	})
 }
 
 func TestWithoutHandlerConfigBadJSON(t *testing.T) {
