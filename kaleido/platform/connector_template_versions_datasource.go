@@ -25,9 +25,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-// connectorTemplateKindPaths maps each kind the data source accepts to its connector-manager
+// connectorTemplateTypePaths maps each type the data source accepts to its connector-manager
 // metadata route segment.
-var connectorTemplateKindPaths = map[string]string{
+var connectorTemplateTypePaths = map[string]string{
 	"connector_flow": "connector-flows",
 	"standard_api":   "standard-apis",
 	"config_type":    "config-types",
@@ -36,7 +36,7 @@ var connectorTemplateKindPaths = map[string]string{
 type ConnectorTemplateVersionsDatasourceModel struct {
 	Environment types.String                    `tfsdk:"environment"`
 	Service     types.String                    `tfsdk:"service"`
-	Kind        types.String                    `tfsdk:"kind"`
+	Type        types.String                    `tfsdk:"type"`
 	Name        types.String                    `tfsdk:"name"`
 	Latest      types.String                    `tfsdk:"latest"`
 	Versions    []ConnectorTemplateVersionModel `tfsdk:"versions"`
@@ -82,7 +82,7 @@ func (s *connectorTemplateVersionsDatasource) Schema(_ context.Context, _ dataso
 				Required:    true,
 				Description: "Connector service ID",
 			},
-			"kind": &schema.StringAttribute{
+			"type": &schema.StringAttribute{
 				Required:    true,
 				Description: "What the template is: connector_flow, standard_api or config_type.",
 				Validators:  []validator.String{stringvalidator.OneOf("connector_flow", "standard_api", "config_type")},
@@ -133,7 +133,7 @@ func (s *connectorTemplateVersionsDatasource) Read(ctx context.Context, req data
 
 	p := fmt.Sprintf("/endpoint/%s/%s/rest/api/v1/metadata/%s/%s/versions",
 		data.Environment.ValueString(), data.Service.ValueString(),
-		connectorTemplateKindPaths[data.Kind.ValueString()], data.Name.ValueString())
+		connectorTemplateTypePaths[data.Type.ValueString()], data.Name.ValueString())
 	var api []ConnectorTemplateVersionAPIModel
 	if ok, _ := s.apiRequest(ctx, http.MethodGet, p, nil, &api, &resp.Diagnostics); !ok {
 		return

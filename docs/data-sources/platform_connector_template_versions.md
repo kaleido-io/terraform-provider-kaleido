@@ -17,7 +17,7 @@ The template versions a connector service stores for one connector flow, standar
 data "kaleido_platform_connector_template_versions" "submission" {
   environment = kaleido_platform_environment.env.id
   service     = kaleido_platform_service.evm_connector.id
-  kind        = "connector_flow"
+  type        = "connector_flow"
   name        = "submission"
 }
 
@@ -43,7 +43,7 @@ output "submission_supported_versions" {
 ### Required
 
 - `environment` (String) Environment ID
-- `kind` (String) What the template is: connector_flow, standard_api or config_type.
+- `type` (String) What the template is: connector_flow, standard_api or config_type.
 - `name` (String) Template name - for a connector flow or standard API its name (e.g. submission), for a config type its full name (e.g. evm.gasPricing).
 - `service` (String) Connector service ID
 

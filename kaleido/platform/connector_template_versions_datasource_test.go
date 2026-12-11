@@ -27,7 +27,7 @@ const templateVersionsDataSource = `
 data "kaleido_platform_connector_template_versions" "submission" {
   environment = "test-env"
   service     = "test-service"
-  kind        = "connector_flow"
+  type        = "connector_flow"
   name        = "submission"
 }
 `
@@ -94,7 +94,7 @@ resource "kaleido_platform_connector_flow" "submission" {
 	})
 }
 
-func TestConnectorTemplateVersionsRejectsUnknownKind(t *testing.T) {
+func TestConnectorTemplateVersionsRejectsUnknownType(t *testing.T) {
 	mp, providerConfig := testSetup(t)
 	defer mp.server.Close()
 
@@ -107,11 +107,11 @@ func TestConnectorTemplateVersionsRejectsUnknownKind(t *testing.T) {
 data "kaleido_platform_connector_template_versions" "bad" {
   environment = "test-env"
   service     = "test-service"
-  kind        = "connector_flows"
+  type        = "connector_flows"
   name        = "submission"
 }
 `,
-				ExpectError: regexp.MustCompile(`(?s)kind.*value must be one of`),
+				ExpectError: regexp.MustCompile(`(?s)type.*value must be one of`),
 			},
 		},
 	})

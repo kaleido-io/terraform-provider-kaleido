@@ -2,7 +2,7 @@
 data "kaleido_platform_connector_template_versions" "submission" {
   environment = kaleido_platform_environment.env.id
   service     = kaleido_platform_service.evm_connector.id
-  kind        = "connector_flow"
+  type        = "connector_flow"
   name        = "submission"
 }
 

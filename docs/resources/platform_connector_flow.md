@@ -117,7 +117,7 @@ resource "kaleido_platform_connector_flow" "submission" {
 data "kaleido_platform_connector_template_versions" "query" {
   environment = local.env
   service     = local.service
-  kind        = "connector_flow"
+  type        = "connector_flow"
   name        = "query"
 }
 
