@@ -25,8 +25,9 @@ Deploys a standard API from a connector service's embedded definitions, binding 
 ### Optional
 
 - `description` (String) Optional description override.
+- `version` (String) Template version to deploy or upgrade to. It must be a version the connector service stores and supports - see the kaleido_platform_connector_template_versions data source (type = "standard_api"). Raising it upgrades the standard API; lowering it is refused at plan time. If omitted, the standard API is deployed at the latest version and then held there: it is only upgraded when this is set. Upgrade the connector flows a standard API binds before the standard API itself: a newer standard API can need newer flows.
 
 ### Read-Only
 
-- `current_version` (String) The currently deployed template version.
+- `current_version` (String) The workflow version currently active on the deployed standard API. Normally equal to version; differs only if the API was rolled back outside Terraform.
 - `id` (String) The ID of this resource.

@@ -111,7 +111,8 @@ type mockPlatform struct {
 	// Stored versions below this are reported supported: false. Empty means no floor.
 	connectorFlowMinimumSupportedVersion string
 	// See connector_stream_factory_test.go
-	connectorStreams *mockConnectorStreams
+	connectorStreams   *mockConnectorStreams
+	connectorTemplates *mockConnectorTemplates
 }
 
 func startMockPlatformServer(t *testing.T) *mockPlatform {
@@ -180,6 +181,8 @@ func startMockPlatformServer(t *testing.T) *mockPlatform {
 
 	// Before the WFE stream routes, which share their paths: see connector_stream_factory_test.go
 	mp.registerConnectorStreamMocks()
+	// See connector_versioned_templates_test.go
+	mp.registerConnectorTemplateMocks()
 
 	// See account_test.go
 	mp.register("/api/v1/self/identity", http.MethodGet, mp.getSelfIdentity)
