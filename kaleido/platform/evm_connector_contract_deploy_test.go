@@ -35,6 +35,9 @@ resource "kaleido_platform_evm_connector_contract_deploy" "deploy1" {
     abi = jsonencode([{"type": "constructor", "inputs": [{"name": "initialOwner", "type": "address"}]}])
     bytecode = "0x6080604052"
     params_json = jsonencode(["0x1234567890123456789012345678901234567890"])
+    labels = {
+        "kld-pid" = "urn:kld:party=bank1"
+    }
 }
 `
 
@@ -180,6 +183,7 @@ func TestEVMConnectorContractDeploy(t *testing.T) {
 
 	// Verify the submitted operation input carried through all the fields
 	assert.True(t, strings.HasPrefix(md.lastSubmit.IdempotencyKey, "tfdeploy-"))
+	assert.Equal(t, map[string]string{"kld-pid": "urn:kld:party=bank1"}, md.lastSubmit.Labels)
 	testJSONEqual(t, md.lastSubmit.Input, `{
 		"key": "kld:///keystore/k1/key/signer1",
 		"abi": [{"type": "constructor", "inputs": [{"name": "initialOwner", "type": "address"}]}],

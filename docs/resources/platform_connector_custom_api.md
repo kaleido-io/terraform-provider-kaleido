@@ -27,6 +27,7 @@ Deploys a custom API to a connector service using ABI, bytecode, and optional de
 
 - `devdoc` (String) (Optional) The devdoc JSON as a string or file path. If a file path is provided, the file will be read.
 - `flow_type_bindings` (Map of String) Optional map of flow type to flow name. If not provided, will be auto-discovered from connector flows.
+- `labels` (Map of String) The custom API's labels, which access to the API and to its transactions can be granted on. The API is deployed again on every change, so these are its whole set of labels.
 
 ### Read-Only
 

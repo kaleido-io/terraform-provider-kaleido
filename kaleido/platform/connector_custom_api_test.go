@@ -44,6 +44,10 @@ resource "kaleido_platform_connector_custom_api" "api1" {
         "deploy" = "deploy-flow"
         "invoke" = "invoke-flow"
     }
+    labels = {
+        "kld-pid" = "urn:kld:party=bank1"
+        "kld-app-id" = "app1"
+    }
 }
 `
 
@@ -101,6 +105,15 @@ func TestConnectorCustomAPI(t *testing.T) {
 		res.WriteHeader(http.StatusMethodNotAllowed)
 	}).Methods(http.MethodDelete)
 
+	var labelsSet map[string]string
+	mp.router.HandleFunc("/endpoint/{env}/{service}/rest/api/v1/apis/{name}", func(res http.ResponseWriter, req *http.Request) {
+		var labelsBody CustomAPILabels
+		json.NewDecoder(req.Body).Decode(&labelsBody)
+		labelsSet = labelsBody.Labels
+		res.WriteHeader(http.StatusOK)
+		json.NewEncoder(res).Encode(labelsBody)
+	}).Methods(http.MethodPatch)
+
 	mp.router.HandleFunc("/endpoint/{env}/{service}/rest/api/v1/metadata/custom-api", func(res http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodPost {
 			var deployBody CustomAPIDeploy
@@ -140,6 +153,8 @@ func TestConnectorCustomAPI(t *testing.T) {
 			},
 		},
 	})
+
+	assert.Equal(t, map[string]string{"kld-pid": "urn:kld:party=bank1", "kld-app-id": "app1"}, labelsSet)
 
 	// Verify service was retrieved (already checked in defer)
 }
