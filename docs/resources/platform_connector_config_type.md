@@ -3,12 +3,12 @@
 page_title: "kaleido_platform_connector_config_type Resource - terraform-provider-kaleido"
 subcategory: ""
 description: |-
-  Ensures a connector config type template is deployed on the target connector service. Config types are bundled with the connector image; this resource pins them to the latest available version and re-deploys/upgrades on apply.
+  Deploys a config type from a connector service's embedded definitions, and upgrades it when `version` is raised.
 ---
 
 # kaleido_platform_connector_config_type (Resource)
 
-Ensures a connector config type template is deployed on the target connector service. Config types are bundled with the connector image; this resource pins them to the latest available version and re-deploys/upgrades on apply.
+Deploys a config type from a connector service's embedded definitions, and upgrades it when `version` is raised.
 
 
 
@@ -21,7 +21,11 @@ Ensures a connector config type template is deployed on the target connector ser
 - `name` (String) Name of the config type (e.g. evm.confirmations, btc.feeRate)
 - `service` (String) Connector service ID
 
+### Optional
+
+- `version` (String) Template version of the deployed config type. A config type only moves forward, and only to the newest template the connector service stores, so the one value that can be set here besides the deployed version is that latest version - see the kaleido_platform_connector_template_versions data source (type = "config_type"). Raising it upgrades the config type in place, keeping its config profiles; the connector refuses the upgrade if an existing profile does not fit the new schema. If omitted, the config type is deployed at the latest version and then held there. Upgrade a config type before the connector flows that need its newer version.
+
 ### Read-Only
 
-- `current_version` (String) The version of the deployed config type template as reported by the connector manager.
+- `current_version` (String) The version of the config type deployed on the connector service.
 - `id` (String) The ID of this resource.

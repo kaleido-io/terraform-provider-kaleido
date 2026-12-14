@@ -15,12 +15,14 @@ package platform
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
@@ -28,9 +30,11 @@ import (
 // connectorTemplateTypePaths maps each type the data source accepts to its connector-manager
 // metadata route segment.
 var connectorTemplateTypePaths = map[string]string{
-	"connector_flow": "connector-flows",
-	"standard_api":   "standard-apis",
-	"config_type":    "config-types",
+	"connector_flow":  "connector-flows",
+	"standard_api":    "standard-apis",
+	"config_type":     "config-types",
+	"stream_factory":  "connector-stream-factories",
+	"standard_stream": "standard-streams",
 }
 
 type ConnectorTemplateVersionsDatasourceModel struct {
@@ -70,9 +74,10 @@ func (s *connectorTemplateVersionsDatasource) Metadata(_ context.Context, _ data
 
 func (s *connectorTemplateVersionsDatasource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "The template versions a connector service stores for one connector flow, standard API or config type, newest first. " +
+		Description: "The template versions a connector service stores for one connector flow, standard API, config type, stream factory or standard stream, newest first. " +
 			"Set a connector flow's `version` to `latest` to have it upgrade whenever the connector offers a newer template - the upgrade " +
-			"still appears in the plan, so it is always reviewable.",
+			"still appears in the plan, so it is always reviewable. A stream factory's `version` can be set to `latest` the same way - " +
+			"it is the only version a stream factory can move to.",
 		Attributes: map[string]schema.Attribute{
 			"environment": &schema.StringAttribute{
 				Required:    true,
@@ -84,20 +89,21 @@ func (s *connectorTemplateVersionsDatasource) Schema(_ context.Context, _ dataso
 			},
 			"type": &schema.StringAttribute{
 				Required:    true,
-				Description: "What the template is: connector_flow, standard_api or config_type.",
-				Validators:  []validator.String{stringvalidator.OneOf("connector_flow", "standard_api", "config_type")},
+				Description: "What the template is: connector_flow, standard_api, config_type, stream_factory or standard_stream.",
+				Validators:  []validator.String{stringvalidator.OneOf("connector_flow", "standard_api", "config_type", "stream_factory", "standard_stream")},
 			},
 			"name": &schema.StringAttribute{
 				Required:    true,
-				Description: "Template name - for a connector flow or standard API its name (e.g. submission), for a config type its full name (e.g. evm.gasPricing).",
+				Description: "Template name - for a connector flow, standard API, stream factory or standard stream its name (e.g. submission, blockEvents), for a config type its full name (e.g. evm.gasPricing).",
 			},
 			"latest": &schema.StringAttribute{
-				Computed:    true,
-				Description: "The newest version the connector service stores - the one deployed when a connector flow's version is omitted.",
+				Computed: true,
+				Description: "The newest version the connector service stores - the one deployed when a connector flow's version is omitted. " +
+					"Null when the connector runtime does not version this type of template.",
 			},
 			"versions": &schema.ListNestedAttribute{
 				Computed:    true,
-				Description: "Every stored version, newest first.",
+				Description: "Every stored version, newest first. Empty when the connector runtime does not version this type of template.",
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"version": &schema.StringAttribute{
@@ -135,7 +141,11 @@ func (s *connectorTemplateVersionsDatasource) Read(ctx context.Context, req data
 		data.Environment.ValueString(), data.Service.ValueString(),
 		connectorTemplateTypePaths[data.Type.ValueString()], data.Name.ValueString())
 	var api []ConnectorTemplateVersionAPIModel
-	if ok, _ := s.apiRequest(ctx, http.MethodGet, p, nil, &api, &resp.Diagnostics); !ok {
+	ok, status := s.apiRequest(ctx, http.MethodGet, p, nil, &api, &resp.Diagnostics, Allow404())
+	if !ok {
+		return
+	}
+	if status == http.StatusNotFound && !s.templateExists(ctx, &data, &resp.Diagnostics) {
 		return
 	}
 
@@ -153,4 +163,25 @@ func (s *connectorTemplateVersionsDatasource) Read(ctx context.Context, req data
 		}
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, data)...)
+}
+
+// templateExists tells a connector runtime that does not version this type of template - its
+// /versions route is missing, but the template is there - from a template that does not exist. The
+// first reads as no versions, so configuration can read versions without first knowing which
+// runtime it runs against; the second is an error.
+func (s *connectorTemplateVersionsDatasource) templateExists(ctx context.Context, data *ConnectorTemplateVersionsDatasourceModel, diagnostics *diag.Diagnostics) bool {
+	p := fmt.Sprintf("/endpoint/%s/%s/rest/api/v1/metadata/%s/%s",
+		data.Environment.ValueString(), data.Service.ValueString(),
+		connectorTemplateTypePaths[data.Type.ValueString()], data.Name.ValueString())
+	var template json.RawMessage
+	ok, status := s.apiRequest(ctx, http.MethodGet, p, nil, &template, diagnostics, Allow404())
+	if !ok {
+		return false
+	}
+	if status == http.StatusNotFound {
+		diagnostics.AddError("Connector template not found",
+			fmt.Sprintf("The connector service has no %s template named %q.", data.Type.ValueString(), data.Name.ValueString()))
+		return false
+	}
+	return true
 }
