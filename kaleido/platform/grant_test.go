@@ -142,6 +142,120 @@ func TestGrant1(t *testing.T) {
 	assert.Contains(t, mp.permissionSets, "ps:fullaccess0")
 }
 
+// A service's own calls are granted read on Key Manager, an application only through the service, and
+// a group through any service, by default.
+var grantWorkloadStep = permissionSetStep1 + `
+data "kaleido_platform_permission_set" "full" {
+	name = "full-access"
+}
+
+resource "kaleido_platform_grant" "service" {
+	name              = "conn1-km1"
+	workload          = "s:conn1"
+	permission_set_id = data.kaleido_platform_permission_set.full.id
+	params_json       = jsonencode({ service = "s:km1" })
+}
+
+resource "kaleido_platform_grant" "through" {
+	name              = "app-via-conn1"
+	application_id    = "ap:1234"
+	workload          = "s:conn1"
+	permission_set_id = data.kaleido_platform_permission_set.full.id
+	params_json       = jsonencode({ service = "s:km1" })
+}
+
+resource "kaleido_platform_grant" "any" {
+	name              = "fx-km1"
+	group_id          = "g:fx"
+	permission_set_id = data.kaleido_platform_permission_set.full.id
+	params_json       = jsonencode({ service = "s:km1" })
+}
+`
+
+func TestGrantWorkload(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer func() {
+		mp.server.Close()
+	}()
+
+	service := "kaleido_platform_grant.service"
+	through := "kaleido_platform_grant.through"
+	anyGrant := "kaleido_platform_grant.any"
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{
+				Config: providerConfig + grantWorkloadStep,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(service, "workload", "s:conn1"),
+					resource.TestCheckNoResourceAttr(service, "group_id"),
+					resource.TestCheckNoResourceAttr(service, "application_id"),
+					resource.TestCheckResourceAttr(through, "workload", "s:conn1"),
+					resource.TestCheckResourceAttr(anyGrant, "workload", "*"),
+					func(s *terraform.State) error {
+						for name, want := range map[string]string{service: "s:conn1", through: "s:conn1", anyGrant: "*"} {
+							id := s.RootModule().Resources[name].Primary.Attributes["id"]
+							assert.Equal(t, want, mp.grants[id].Workload, name)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				// Read back as it is, with no change planned
+				Config:   providerConfig + grantWorkloadStep,
+				PlanOnly: true,
+			},
+		},
+	})
+	assert.Empty(t, mp.grants)
+}
+
+func TestGrantWithNoSubjectNamesAService(t *testing.T) {
+	mp, providerConfig := testSetup(t)
+	defer func() {
+		mp.server.Close()
+	}()
+
+	for _, workload := range []string{"", `workload = "*"`} {
+		resource.Test(t, resource.TestCase{
+			IsUnitTest:               true,
+			ProtoV6ProviderFactories: testAccProviders,
+			Steps: []resource.TestStep{
+				{
+					Config: providerConfig + `
+resource "kaleido_platform_grant" "nobody" {
+	name              = "nobody"
+	permission_set_id = "ps:fullaccess0"
+	` + workload + `
+}
+`,
+					ExpectError: regexp.MustCompile(`set\s+workload\s+to\s+that\s+service's\s+id`),
+				},
+			},
+		})
+	}
+
+	resource.Test(t, resource.TestCase{
+		IsUnitTest:               true,
+		ProtoV6ProviderFactories: testAccProviders,
+		Steps: []resource.TestStep{
+			{
+				Config: providerConfig + `
+resource "kaleido_platform_grant" "both" {
+	name              = "both"
+	group_id          = "g:fx"
+	application_id    = "ap:1234"
+	permission_set_id = "ps:fullaccess0"
+}
+`,
+				ExpectError: regexp.MustCompile(`(?s)group_id.*application_id|application_id.*group_id`),
+			},
+		},
+	})
+}
+
 // mockGrantWarning is the warning the mock gives a grant named dead-end, as Access Manager warns
 // of a grant whose permissions give nothing yet.
 const mockGrantWarning = "the grant's permissions select nothing in this account yet"
@@ -170,7 +284,14 @@ func (mp *mockPlatform) findGrant(nameOrID string) *GrantAPIModel {
 func (mp *mockPlatform) postGrant(res http.ResponseWriter, req *http.Request) {
 	var g GrantAPIModel
 	mp.getBody(req, &g)
-	assert.True(mp.t, (g.GroupID == "") != (g.ApplicationID == ""), "one subject")
+	assert.False(mp.t, g.GroupID != "" && g.ApplicationID != "", "at most one subject")
+	if g.Workload == "" {
+		g.Workload = anyWorkload
+	}
+	if g.GroupID == "" && g.ApplicationID == "" && g.Workload == anyWorkload {
+		mp.respond(res, map[string]string{"error": "a grant with no subject names a service as its workload"}, 400)
+		return
+	}
 	assert.True(mp.t, (g.PermissionSetID == "") != (len(g.PermissionSet) == 0), "one set")
 	if len(g.PermissionSet) > 0 {
 		// An inline set of the grant's own. The API doesn't return it with the grant.
