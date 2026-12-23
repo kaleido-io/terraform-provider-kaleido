@@ -37,3 +37,16 @@ resource "kaleido_platform_grant" "auditor_keys" {
     }]
   })
 }
+
+# A service's own calls, with no user: the EVM connector calls the chain through the EVM gateway.
+# With no group_id or application_id, workload names the service the grant is for.
+data "kaleido_platform_permission_set" "evmgateway_caller" {
+  name = "evmgateway-caller"
+}
+
+resource "kaleido_platform_grant" "connector_gateway" {
+  name              = "evmconn1-evmgw1"
+  workload          = kaleido_platform_service.evmconn1.id
+  permission_set_id = data.kaleido_platform_permission_set.evmgateway_caller.id
+  params_json       = jsonencode({ service = kaleido_platform_service.evmgw1.id })
+}
