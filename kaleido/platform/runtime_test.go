@@ -55,6 +55,7 @@ resource "kaleido_platform_runtime" "runtime1" {
     })
     log_level = "trace"
     size = "large"
+    replicas = 3
     stopped = false
     zone = "use2"
     storage_size = 20
@@ -117,6 +118,7 @@ func TestRuntime1(t *testing.T) {
 					resource.TestCheckResourceAttr(runtime1Resource, "config_json", `{"setting1":"value1"}`),
 					resource.TestCheckResourceAttr(runtime1Resource, "log_level", `info`),
 					resource.TestCheckResourceAttr(runtime1Resource, "size", `small`),
+					resource.TestCheckNoResourceAttr(runtime1Resource, "replicas"),
 					resource.TestCheckResourceAttr(runtime1Resource, "stopped", `false`),
 					resource.TestCheckResourceAttr(runtime1Resource, "zone", "use2"),
 					resource.TestCheckResourceAttr(runtime1Resource, "storage_size", "10"),
@@ -133,6 +135,7 @@ func TestRuntime1(t *testing.T) {
 					resource.TestCheckResourceAttr(runtime1Resource, "config_json", `{"setting1":"value1","setting2":"value2"}`),
 					resource.TestCheckResourceAttr(runtime1Resource, "log_level", `trace`),
 					resource.TestCheckResourceAttr(runtime1Resource, "size", `large`),
+					resource.TestCheckResourceAttr(runtime1Resource, "replicas", `3`),
 					resource.TestCheckResourceAttr(runtime1Resource, "stopped", `false`),
 					resource.TestCheckResourceAttr(runtime1Resource, "zone", "use2"),
 					resource.TestCheckResourceAttr(runtime1Resource, "storage_size", "20"),
@@ -157,6 +160,7 @@ func TestRuntime1(t *testing.T) {
 							},
 							"loglevel": "trace",
 							"size": "large",
+							"replicas": 3,
 							"environmentMemberId": "%[4]s",
 							"status": "pending",
                             "stopped": false,
@@ -185,6 +189,7 @@ func TestRuntime1(t *testing.T) {
 					resource.TestCheckResourceAttr(runtime1Resource, "config_json", `{"setting1":"value1","setting2":"value2"}`),
 					resource.TestCheckResourceAttr(runtime1Resource, "log_level", `trace`),
 					resource.TestCheckResourceAttr(runtime1Resource, "size", `large`),
+					resource.TestCheckNoResourceAttr(runtime1Resource, "replicas"),
 					resource.TestCheckResourceAttr(runtime1Resource, "stopped", `true`),
 					resource.TestCheckResourceAttr(runtime1Resource, "zone", "use2"),
 					resource.TestCheckResourceAttr(runtime1Resource, "storage_size", "20"),
@@ -209,6 +214,7 @@ func TestRuntime1(t *testing.T) {
 							},
 							"loglevel": "trace",
 							"size": "large",
+							"replicas": 3,
 							"environmentMemberId": "%[4]s",
 							"status": "pending",
 							"stopped": true,

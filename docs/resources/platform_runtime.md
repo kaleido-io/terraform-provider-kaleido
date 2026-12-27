@@ -37,6 +37,7 @@ resource "kaleido_platform_runtime" "bnr" {
 - `dns_registrations` (List of String)
 - `force_delete` (Boolean) Set to `true` when you plan to delete a protected runtime like a Besu signing node. You must apply the value before you can successfully `terraform destroy` the protected runtime.
 - `log_level` (String) Log Level setting. Updating this field will prompt a runtime restart when applied. ERROR, DEBUG, TRACE
+- `replicas` (Number) Number of replicas. Left unchanged if not set.
 - `size` (String) Specification for the runtime's size.
 - `stack_id` (String)
 - `stopped` (Boolean) Stops your runtime as long as this value is set to `true`
