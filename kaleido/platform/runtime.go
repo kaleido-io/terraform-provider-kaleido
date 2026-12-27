@@ -20,12 +20,14 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -38,6 +40,7 @@ type RuntimeResourceModel struct {
 	ConfigJSON          types.String `tfsdk:"config_json"`
 	LogLevel            types.String `tfsdk:"log_level"`
 	Size                types.String `tfsdk:"size"`
+	Replicas            types.Int64  `tfsdk:"replicas"`
 	EnvironmentMemberID types.String `tfsdk:"environment_member_id"`
 	Stopped             types.Bool   `tfsdk:"stopped"`
 	Zone                types.String `tfsdk:"zone"`
@@ -58,6 +61,7 @@ type RuntimeAPIModel struct {
 	Config              map[string]interface{} `json:"config"`
 	LogLevel            string                 `json:"loglevel,omitempty"`
 	Size                string                 `json:"size,omitempty"`
+	Replicas            *int64                 `json:"replicas,omitempty"`
 	EnvironmentMemberID string                 `json:"environmentMemberId,omitempty"`
 	Status              string                 `json:"status,omitempty"`
 	Deleted             bool                   `json:"deleted,omitempty"`
@@ -123,6 +127,11 @@ func (r *runtimeResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Computed:    true,
 				Description: "Specification for the runtime's size.",
 			},
+			"replicas": &schema.Int64Attribute{
+				Optional:    true,
+				Validators:  []validator.Int64{int64validator.AtLeast(1)},
+				Description: "Number of replicas. Left unchanged if not set.",
+			},
 			"stopped": &schema.BoolAttribute{
 				Optional:    true,
 				Computed:    true,
@@ -171,6 +180,10 @@ func (data *RuntimeResourceModel) toAPI(ctx context.Context, api *RuntimeAPIMode
 	if !data.Size.IsNull() {
 		api.Size = data.Size.ValueString()
 	}
+	if !data.Replicas.IsNull() && !data.Replicas.IsUnknown() {
+		replicas := data.Replicas.ValueInt64()
+		api.Replicas = &replicas
+	}
 	if !data.Zone.IsNull() {
 		api.Zone = data.Zone.ValueString()
 	}
@@ -202,6 +215,9 @@ func (api *RuntimeAPIModel) toData(ctx context.Context, data *RuntimeResourceMod
 	data.EnvironmentMemberID = types.StringValue(api.EnvironmentMemberID)
 	data.LogLevel = types.StringValue(api.LogLevel)
 	data.Size = types.StringValue(api.Size)
+	if api.Replicas != nil && !data.Replicas.IsNull() {
+		data.Replicas = types.Int64Value(*api.Replicas)
+	}
 	data.Zone = types.StringValue(api.Zone)
 	data.Stopped = types.BoolValue(api.Stopped)
 	data.Zone = types.StringValue(api.Zone)
